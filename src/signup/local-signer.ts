@@ -1,5 +1,5 @@
-// ELU-1249: the local signer as the command line sees it. Same interface as
-// zipviz-mcp's (ELU-1248 #224).
+// The local signer as the command line sees it. Same interface as
+// zipviz-mcp's.
 //
 // The local signer is the ZipViz Mac app or the ZipViz server signer. It makes
 // every key for a live name, holds it, and signs with it. The command line
@@ -7,8 +7,8 @@
 // signature against the signer's own public binding before using it.
 //
 // The real transports are not in the public package yet: the server signer
-// ships after the scan and Simon's patent check (ELU-1261), and the Mac app's
-// hand-off is switched on in the signed release (ELU-1257). Until then
+// ships after the scan and the patent check, and the Mac app's
+// hand-off is switched on in the signed release. Until then
 // discoverLocalSigner() finds none, and tests pass a fake.
 //
 // Switched off: nothing here changes behavior unless ZIPVIZ_LOCAL_SIGNER_ROUTE
@@ -28,7 +28,7 @@ export type SignerCustody = "mac-app" | "server-signer";
 export type SignerBinding = { keyId: string; publicKey: string };
 
 export interface LocalSigner {
-  /** Where the signer holds its keys, as it reports it (ELU-1244 custody label). */
+  /** Where the signer holds its keys, as it reports it (contract custody label). */
   readonly custody: SignerCustody;
   /** Step 2: make a new key for this sign-up from a contract start hint (public data only). Never imports a key. */
   makeSignUpKey(request: { signupId: string; hint: string }): Promise<{ publicKey: string; platformRef: { kind: string; value: string } }>;

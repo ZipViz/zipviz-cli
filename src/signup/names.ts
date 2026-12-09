@@ -1,4 +1,4 @@
-// ELU-1249: which names were adopted on this computer, and through which route.
+// Which names were adopted on this computer, and through which route.
 //
 // Public data only: the name, the sign-up id and the public key. No secret is
 // ever written. Only `zipviz join adopt` writes a record, after the registry
@@ -6,7 +6,7 @@
 //
 // - ~/.zipviz/os-store-names/: names whose key is in the OS password store.
 //   Same folder, file names and record shape as zipviz-mcp's OsStoreNames
-//   (ELU-1248), so the MCP tools can sign as a name the command line adopted.
+//  , so the MCP tools can sign as a name the command line adopted.
 // - ~/.zipviz/signer-names/: names the local signer holds. The signer is the
 //   source of truth for the key; this record only lets whoami list the name.
 //

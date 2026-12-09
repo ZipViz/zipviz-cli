@@ -1,4 +1,4 @@
-// ELU-1249: what changes in the existing commands when the local signer route
+// What changes in the existing commands when the local signer route
 // is on (ZIPVIZ_LOCAL_SIGNER_ROUTE=1). Off, none of this runs.
 //
 // - whoami and verify read the public details from the signer, or from the
@@ -19,11 +19,11 @@ import { JOIN_MESSAGES, localNames, proverFor, signerPublicKey, type SignupDeps 
 
 const LIVE_DOMAIN = "zipviz.ai";
 
-/** Draft wording; Stu may change it. */
+/** Draft wording; it may change. */
 export const KEY_FILE_NOTICE =
   "notice: test only. Key files are for testing; sign up a real agent with zipviz join, which keeps the key in the ZipViz signer.";
 
-/** Draft wording; Stu may change it. */
+/** Draft wording; it may change. */
 export const SIGNER_KEY_BACKUP_NOTE = [
   "Keys made by the ZipViz signer, or by zipviz join in the OS password store, cannot be exported or backed up.",
   "If such a key is lost, sign up again with zipviz join, or hand the name over from a key you still hold.",

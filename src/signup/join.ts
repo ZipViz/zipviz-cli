@@ -1,4 +1,4 @@
-// ELU-1249: `zipviz join` signs up through the local signer (ELU-1248's route,
+// `zipviz join` signs up through the local signer (the MCP tools' route,
 // for the command line). Switched off unless ZIPVIZ_LOCAL_SIGNER_ROUTE=1.
 //
 //   zipviz join --name <name> --email <owner> --runtime <runtime>   start
@@ -7,7 +7,7 @@
 //
 // Route order, fixed: a local signer (Mac app or server signer) makes the key
 // and signs; otherwise the OS password store on Windows or Linux with a
-// keyring, when its own switch is on (ELU-1259); otherwise exit 1 with a
+// keyring, when its own switch is on; otherwise exit 1 with a
 // plain message. Never a key file: `zipviz join` writes no private key to
 // disk on any route. Adopt writes one public record (names.ts).
 import { existsSync } from "node:fs";
@@ -52,7 +52,7 @@ const MAX_ATTEMPTS = 8;
 const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
-/** Draft wording; Stu may change it. Registry codes keep zipviz-mcp's messages. */
+/** Draft wording; it may change. Registry codes keep zipviz-mcp's messages. */
 export const JOIN_MESSAGES: Readonly<Record<string, string>> = {
   E_SIGNUP_SHAPE: "The join request has an invalid shape.", E_NAME_FORMAT: "Use a valid agent name.",
   E_KEY_INVALID: "The signing key is invalid.", E_RUNTIME: "Choose a supported runtime.",

@@ -86,7 +86,7 @@ There is no register command: direct registration is operator-gated, not self-se
 
 /**
  * Help with the local signer route on (ZIPVIZ_LOCAL_SIGNER_ROUTE=1). There is
- * no key import, migrate or export command, by decision (ELU-1259).
+ * no key import, migrate or export command, by decision.
  */
 export const USAGE_SIGNER_ROUTE = `zipviz ${VERSION}: identity for the ZipViz .viz registry, kept by the ZipViz signer
 

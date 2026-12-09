@@ -1,4 +1,4 @@
-// ELU-1249: the OS password store sign-up route (ELU-1259) for the command
+// The OS password store sign-up route for the command
 // line. Windows, and Linux with a keyring, when no ZipViz signer is installed.
 // Switched off unless ZIPVIZ_OS_STORE_ROUTE=1, on top of the signer route's
 // own switch. The rules, the stop codes and the messages are the same as
@@ -7,7 +7,7 @@
 // Order of choice: a signer if one is installed, otherwise this route,
 // otherwise stop with a plain message. Never a key file.
 //
-// No import, migrate or export, by decision (Zorro, ELU-1259, 09/12/2026). The
+// No import, migrate or export, by decision (09/12/2026). The
 // key is always made in place: generated in this process and handed straight
 // to the store on its standard input. Never written to a file, printed, or put
 // in an argument or environment variable.
@@ -25,19 +25,19 @@ export const OS_STORE_ROUTE_FLAG = "ZIPVIZ_OS_STORE_ROUTE";
 
 /**
  * The warning shown to the owner once, before the key is made.
- * [COPY NEEDED]: Stu's words, pending on ELU-1259. Do not switch the route on
+ * [COPY NEEDED]: the approved words are pending. Do not switch the route on
  * for owners until this placeholder is replaced with the approved text.
  */
 export const OS_STORE_WARNING = "[COPY NEEDED]";
 
-/** Draft wording, the same as zipviz-mcp's route note; Stu may change it. */
+/** Draft wording, the same as zipviz-mcp's route note; It may change. */
 export const OS_STORE_ROUTE_NOTE =
   "This is the weaker route: the key is kept in this computer's password store, and any program you run can read it. " +
   "The stronger routes are the ZipViz Mac app and the ZipViz server signer.";
 
 export type RouteStopCode = "E_ROUTE_OFF" | "E_ROUTE_MAC_APP" | "E_ROUTE_PLATFORM" | "E_ROUTE_NO_KEYRING" | "E_ROUTE_NO_STORE";
 
-/** Plain messages for each stop, the same as zipviz-mcp's. Draft wording; Stu may change it. */
+/** Plain messages for each stop, the same as zipviz-mcp's. Draft wording; it may change. */
 export const ROUTE_MESSAGES: Readonly<Record<RouteStopCode, string>> = Object.freeze({
   E_ROUTE_OFF: "No ZipViz signer is installed, and signing up with the OS password store is switched off. Nothing was saved.",
   E_ROUTE_MAC_APP: "On a Mac, sign up with the ZipViz Mac app. Nothing was saved.",

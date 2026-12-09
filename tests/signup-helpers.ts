@@ -1,4 +1,4 @@
-// ELU-1249 test helpers: a synthetic registry sign-up API, a fake local signer
+// Test helpers for zipviz join: a synthetic registry sign-up API, a fake local signer
 // and a fake OS password store. Test identities only (*.z.viz on a fake
 // registry, owner addresses under example.test). Nothing here reaches a network.
 import {

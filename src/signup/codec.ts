@@ -1,8 +1,8 @@
-// ELU-1249: the registry sign-up request, as the command line builds it.
+// The registry sign-up request, as the command line builds it.
 //
-// Ported from zipviz-mcp's join codec (ELU-1248 #224, reviewed by G at
-// ccc49f47), without zod: the same bytes, the same bound digest, the same
-// reported fields (ELU-1244 AskFields, bound by the ELU-1245 rule). Signing
+// Ported from zipviz-mcp's join codec, without zod: the same bytes, the same
+// bound digest, the same reported fields (the one sign-up contract's
+// AskFields, bound into bound_digest by the registry's rule). Signing
 // here takes either an Ed25519 key read back from the OS password store, or
 // a key the local signer holds, which this package never sees.
 import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
@@ -19,7 +19,7 @@ const START_DOMAIN = "ZipViz signup-start v1";
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
 const HEX64 = /^[0-9a-f]{64}$/;
 
-/** ELU-1244 custody labels and the signer-label format, from contracts/one-sign-up.json. */
+/** The contract's custody labels and the signer-label format, from contracts/one-sign-up.json. */
 export const CUSTODY_LABELS = ["mac-app", "server-signer", "os-store", "session", "app-session", "file-legacy"] as const;
 export type CustodyLabel = (typeof CUSTODY_LABELS)[number];
 export const SIGNER_LABEL = /^sl1_[A-Za-z0-9_-]{22}$/;
@@ -29,8 +29,8 @@ export const WANTED_NAME = /^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$/;
 /**
  * The contract platform the command line reports. The contract has no "cli"
  * platform; a plain command line, like a plain MCP host, gives the agent no
- * key or id of its own, so the signer assigns a signer-label. Open question on
- * ELU-1249: confirm "mcp", or add a platform to the contract (ELU-1244).
+ * key or id of its own, so the signer assigns a signer-label. A "cli" platform
+ * is added to the contract before the route is switched on.
  */
 export const CLI_SIGNUP_PLATFORM = "mcp";
 

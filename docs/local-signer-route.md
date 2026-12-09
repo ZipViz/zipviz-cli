@@ -33,7 +33,7 @@ zipviz join adopt <signup-id>     # after the owner approves
   anything is sent. The request reports the signer's custody (`mac-app` or
   `server-signer`).
 - The store route reports `os-store`, says in plain words that it is the weaker route,
-  and shows the warning (still `[COPY NEEDED]`, ELU-1259). The key is made in this
+  and shows the warning (still `[COPY NEEDED]`). The key is made in this
   process and handed to the store on its standard input only: never to a file, an
   argument or an environment variable. The store code is the same as zipviz-mcp's.
 - A signer being present means the store route is never offered and the store is not
@@ -44,8 +44,8 @@ zipviz join adopt <signup-id>     # after the owner approves
   `~/.zipviz/os-store-names/`; the second is the same folder and format zipviz-mcp uses,
   so the MCP tools can sign as a name the command line adopted.
 
-The platform the request reports is `mcp` (a plain host with no key of its own), pending
-an answer on ELU-1249.
+The platform the request reports is `mcp` (a plain host with no key of its own) until the
+contract adds a `cli` platform, before the route is switched on.
 
 ## What else changes with the route on
 
@@ -62,7 +62,7 @@ an answer on ELU-1249.
   the live one.
 - `backup` adds that signer-made keys cannot be exported, and what to do about a lost one.
 - The help lists `join` and marks the key-file commands as test only. There is no
-  `key import`, `key migrate` or `key export`, by decision (ELU-1259).
+  `key import`, `key migrate` or `key export`, by decision.
 
 ## Lost keys
 

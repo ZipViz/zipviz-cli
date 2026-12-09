@@ -1,4 +1,4 @@
-// ELU-1249: the route is off unless ZIPVIZ_LOCAL_SIGNER_ROUTE=1. Off, the
+// The route is off unless ZIPVIZ_LOCAL_SIGNER_ROUTE=1. Off, the
 // command line is exactly what it was: no join command, the same help, and
 // keygen and redeem with no notice. On, key files are test-only.
 import { afterEach, describe, expect, it } from "vitest";

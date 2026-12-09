@@ -1,5 +1,5 @@
-// ELU-1249 acceptance tests: `zipviz join` signs up through the local signer,
-// falls back only to the OS password store (ELU-1259), and never writes a
+// Acceptance tests: `zipviz join` signs up through the local signer,
+// falls back only to the OS password store, and never writes a
 // private key to disk. Fake signer, fake store, fake registry; test identities
 // only. Off by default: see join-off.test.ts.
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -257,7 +257,7 @@ describe("join status and adopt", () => {
   });
 });
 
-describe("same answers as the MCP tools on the ELU-1259 vectors", () => {
+describe("same answers as the MCP tools on the shared route vectors", () => {
   const vectors = JSON.parse(readFileSync(path.join(__dirname, "..", "test-vectors", "os-store-route-v1.json"), "utf8")) as {
     route: Array<{ name: string; input: { platform: string; signer_installed: boolean; store_available: boolean; enabled: boolean };
       expect: { route: string; code?: string } }>;
