@@ -116,13 +116,24 @@ export async function redeem({ api, keys, parsed }: Context): Promise<Result> {
   };
 }
 
+/**
+ * Something that can prove a name's key: a local key file, or (with the local
+ * signer route on) the signer or an OS password store entry. `sign` returns a
+ * base64 Ed25519 signature over canonical message-v1 text.
+ */
+export type LocalProof = { publicKey: string; sign(canonical: string): Promise<string>; route?: string };
+
 /** Sign a fresh v1 /v1/verify envelope and ask the registry to check it. */
-async function proveKey(api: Api, domain: string, key: LocalKey): Promise<boolean> {
+async function proveKey(api: Api, domain: string, key: LocalProof): Promise<boolean> {
   const message = `zipviz-cli key proof ${randomUUID()}`;
   const timestamp = new Date().toISOString();
-  const signature = key.sign(JSON.stringify({ v: 1, from: domain, message, timestamp })).toString("base64");
+  const signature = await key.sign(JSON.stringify({ v: 1, from: domain, message, timestamp }));
   const res = await api.post("/v1/verify", { from: domain, message, timestamp, signature });
   return res.status === 200 && res.body?.verified === true;
+}
+
+function fileProof(key: LocalKey): LocalProof {
+  return { publicKey: key.publicKey, sign: async (canonical) => key.sign(canonical).toString("base64") };
 }
 
 async function localKeyFor(keys: KeyStore, domain: string): Promise<LocalKey | null> {
@@ -132,7 +143,18 @@ async function localKeyFor(keys: KeyStore, domain: string): Promise<LocalKey | n
 export async function verify({ api, keys, parsed }: Context): Promise<Result> {
   const [raw] = onlyPositional(parsed, 1, "zipviz verify <name>");
   const domain = agentDomain(raw!);
-  const local = await localKeyFor(keys, domain);
+  const key = await localKeyFor(keys, domain);
+  return verifyWith(api, domain, key === null ? null : fileProof(key));
+}
+
+/** The `<name>` argument of `zipviz verify`, checked. */
+export function verifyTarget(parsed: Parsed): string {
+  const [raw] = onlyPositional(parsed, 1, "zipviz verify <name>");
+  return agentDomain(raw!);
+}
+
+/** Looks a name up and, when this machine can prove its key, asks the registry to verify a fresh signature. */
+export async function verifyWith(api: Api, domain: string, local: LocalProof | null): Promise<Result> {
   const card = await api.card(domain);
   if (!card) throw new CliError("E_NOT_REGISTERED", `${domain} is not registered`, 1, 404);
   const publicKey = typeof card.public_key === "string" ? card.public_key : null;
@@ -170,6 +192,7 @@ export async function verify({ api, keys, parsed }: Context): Promise<Result> {
       agent_conversations: conversations,
       local_key: local !== null,
       signature_verified: signatureVerified,
+      ...(local?.route === undefined ? {} : { route: local.route }),
     },
     lines,
   };
