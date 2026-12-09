@@ -45,10 +45,18 @@ export type SignupDeps = {
   storeAvailable?: () => boolean;
   uuid?: () => string;
   now?: () => number;
+  /**
+   * Shows the OS password store warning at a terminal and returns true only
+   * on a typed yes. Undefined (JSON mode, no terminal): the start stops with
+   * the warning unless --accept-store-warning was passed.
+   */
+  confirmStoreWarning?: (lines: readonly string[]) => Promise<boolean>;
 };
 
 export const APPROVAL_ORIGIN = "https://zipviz.ai";
 const MAX_ATTEMPTS = 8;
+const STORE_WARNING_NEXT_STEP = "Nothing was saved. Show this warning to the owner. Only if they agree, run the same command again " +
+  "with --accept-store-warning.";
 const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -206,6 +214,18 @@ async function start(api: Api, parsed: Parsed, deps: SignupDeps): Promise<Result
       resign = () => makeStartWithSigner(fields, id, key, now(), audience, reported);
       bytes = await resign();
     } else {
+      // Bad input is refused before the warning, as on the signer route.
+      checkStart(fields, id, now(), audience,
+        { platform: CLI_SIGNUP_PLATFORM, platform_ref: { kind: "signer-label", value: `sl1_${"A".repeat(22)}` }, custody_reported: "os-store" });
+      // The owner sees the warning before any key exists, not after.
+      if (!parsed.flags.has("accept-store-warning")) {
+        if (!deps.confirmStoreWarning) {
+          throw new CliError("E_JOIN_STORE_WARNING", `${OS_STORE_WARNING} ${OS_STORE_ROUTE_NOTE} ${STORE_WARNING_NEXT_STEP}`, 1);
+        }
+        if (!await deps.confirmStoreWarning([OS_STORE_WARNING, OS_STORE_ROUTE_NOTE])) {
+          throw new CliError("E_JOIN_STORE_WARNING", "The warning was not accepted. Nothing was saved.", 1);
+        }
+      }
       custody = "os-store";
       // The store route has no signer to assign a label; it makes one the same way (128 random bits).
       const label = `sl1_${randomBytes(16).toString("base64url")}`;
@@ -329,7 +349,7 @@ export async function join(api: Api, parsed: Parsed, deps: SignupDeps): Promise<
   const [sub, id, ...rest] = parsed.positional;
   if (sub === "status" || sub === "adopt") {
     if (id === undefined || rest.length > 0 || !JOIN_UUID.test(id)) throw usageError(`usage: zipviz join ${sub} <signup-id>`);
-    for (const f of ["name", "email", "runtime", "introduced-by"]) if (parsed.flags.has(f)) throw usageError(`--${f} is only for starting a sign-up`);
+    for (const f of ["name", "email", "runtime", "introduced-by", "accept-store-warning"]) if (parsed.flags.has(f)) throw usageError(`--${f} is only for starting a sign-up`);
     if (sub === "adopt") return adopt(api, id, deps);
     const p = await poll(api, id);
     return { data: { ...p }, lines: [`${id} ${p.state}${typeof p.domain === "string" ? ` ${p.domain}` : ""}`] };

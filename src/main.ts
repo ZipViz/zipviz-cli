@@ -7,6 +7,7 @@ import { cardCommand, checkCard } from "./card.js";
 import { CliError } from "./errors.js";
 import { KeyStore } from "./keys.js";
 import { Output, type Result, type Writer } from "./output.js";
+import { createInterface } from "node:readline/promises";
 import { escapeTerminal } from "./terminal.js";
 import { checkAns } from "./ans/command.js";
 import { check, MAX_INPUT_BYTES, readLimited } from "./check.js";
@@ -45,6 +46,11 @@ export type Deps = {
   /** Whether this machine has an OS password store, without touching it. */
   storeAvailable?: () => boolean;
   uuid?: () => string;
+  /**
+   * Asks one question at an interactive terminal and returns the typed line.
+   * Undefined when there is no terminal (a pipe, CI or an agent): nothing is asked.
+   */
+  ask?: (question: string) => Promise<string | null>;
 };
 
 export const USAGE = `zipviz ${VERSION} — local Ed25519 identity for the ZipViz .viz registry
@@ -92,11 +98,14 @@ export const USAGE_SIGNER_ROUTE = `zipviz ${VERSION}: identity for the ZipViz .v
 
 usage:
   zipviz join --name <name> --email <owner email> --runtime <runtime> [--introduced-by <code>]
+              [--accept-store-warning]
                                                sign up: the ZipViz signer makes and keeps the key, and
                                                this prints the approval link, code and key fingerprint
                                                for the owner. No signer on Windows or Linux with a
                                                keyring: the OS password store holds the key (the
-                                               weaker route). No private key is written to a file.
+                                               weaker route). The owner sees a warning first and must
+                                               type yes, or pass --accept-store-warning, before the
+                                               key is made. No private key is written to a file.
   zipviz join status <signup-id>               check a sign-up once
   zipviz join adopt <signup-id>                after the owner approves: check the registry and take the name
   zipviz verify <name>                         look up a .viz name (and prove the key, if this computer holds it)
@@ -149,7 +158,7 @@ const COMMANDS: Record<string, Command> = {
 };
 
 /** Only with the local signer route on. */
-const JOIN_SPEC: FlagSpec = { value: ["name", "email", "runtime", "introduced-by"] };
+const JOIN_SPEC: FlagSpec = { bool: ["accept-store-warning"], value: ["name", "email", "runtime", "introduced-by"] };
 
 export function defaultDeps(): Deps {
   return {
@@ -158,19 +167,33 @@ export function defaultDeps(): Deps {
     stderr: (s) => process.stderr.write(s),
     zipvizHome: path.join(homedir(), ".zipviz"),
     readStdin: () => readLimited(process.stdin, MAX_INPUT_BYTES),
+    ...(process.stdin.isTTY && process.stderr.isTTY ? { ask: askAtTerminal } : {}),
   };
+}
+
+/** One line from the terminal, with the question on stderr. */
+async function askAtTerminal(question: string): Promise<string | null> {
+  const prompt = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+  try { return await prompt.question(question); } catch { return null; } finally { prompt.close(); }
 }
 
 export async function run(argv: readonly string[], deps: Deps): Promise<number> {
   const env = deps.env ?? process.env;
   const signerRoute = signerRouteEnabled(env);
   const usage = signerRoute ? USAGE_SIGNER_ROUTE : USAGE;
-  const signup = {
-    env, platform: deps.platform ?? process.platform, zipvizHome: deps.zipvizHome, signer: deps.signer,
-    storeRunner: deps.storeRunner, storeAvailable: deps.storeAvailable, uuid: deps.uuid, now: deps.now,
-  };
   const json = argv.includes("--json");
   const out = new Output(json, deps.stdout, deps.stderr);
+  const ask = deps.ask;
+  // JSON callers are programs: they are never prompted.
+  const confirmStoreWarning = json || !ask ? undefined : async (lines: readonly string[]) => {
+    for (const line of lines) deps.stderr(`${escapeTerminal(line)}\n`);
+    const answer = await ask("Type yes to keep the new key in this computer's password store: ");
+    return answer?.trim() === "yes";
+  };
+  const signup = {
+    env, platform: deps.platform ?? process.platform, zipvizHome: deps.zipvizHome, signer: deps.signer,
+    storeRunner: deps.storeRunner, storeAvailable: deps.storeAvailable, uuid: deps.uuid, now: deps.now, confirmStoreWarning,
+  };
   const nameIndex = argv.findIndex((a, i) => !a.startsWith("-") && argv[i - 1] !== "--api");
   const name = nameIndex === -1 ? undefined : argv[nameIndex];
   let label = name ?? "zipviz";
@@ -241,9 +264,8 @@ export async function run(argv: readonly string[], deps: Deps): Promise<number> 
         result.data.signer_keys = routed.SIGNER_KEY_BACKUP_NOTE.join(" ");
       }
     }
-    if (!json && (name === "check" || name === "card" || name === "link" || name === "doctor" || name === "backup")) {
-      result.lines = result.lines.map(escapeTerminal);
-    }
+    // Every human line can carry registry or local text: escape them all.
+    if (!json) result.lines = result.lines.map(escapeTerminal);
     return out.success(label, result);
   } catch (e) {
     const err = e instanceof CliError ? e : new CliError("E_INTERNAL", "unexpected error");

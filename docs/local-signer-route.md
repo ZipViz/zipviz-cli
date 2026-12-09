@@ -33,7 +33,9 @@ zipviz join adopt <signup-id>     # after the owner approves
   anything is sent. The request reports the signer's custody (`mac-app` or
   `server-signer`).
 - The store route reports `os-store`, says in plain words that it is the weaker route,
-  and shows the warning (still `[COPY NEEDED]`). The key is made in this
+  and shows the warning (still `[COPY NEEDED]`) before the key is made: at a terminal it
+  asks for a typed `yes`; without a terminal, or with `--json`, it stops with
+  `E_JOIN_STORE_WARNING` until run again with `--accept-store-warning`. The key is made in this
   process and handed to the store on its standard input only: never to a file, an
   argument or an environment variable. The store code is the same as zipviz-mcp's.
 - A signer being present means the store route is never offered and the store is not

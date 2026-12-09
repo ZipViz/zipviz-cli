@@ -13,6 +13,8 @@ export type ProbeResponse =
   | { reached: false; sentAt: number; receivedAt: number };
 
 const PROBE_MAX_BYTES = 16 * 1024;
+/** No registry answer the CLI reads comes near this; anything larger is refused unread. */
+export const RESPONSE_MAX_BYTES = 1024 * 1024;
 
 /** Read at most `max` bytes of a response body; null if it is larger. */
 async function readCapped(res: Response, max: number): Promise<string | null> {
@@ -65,7 +67,8 @@ export class Api {
     } catch {
       throw new CliError("E_NETWORK", `could not reach ${this.origin}`);
     }
-    const text = await res.text().catch(() => "");
+    const text = await readCapped(res, RESPONSE_MAX_BYTES).catch(() => "");
+    if (text === null) throw new CliError("E_RESPONSE_TOO_LARGE", `the answer from ${this.origin} was too large`);
     let body: Record<string, unknown> | null = null;
     try {
       const parsed: unknown = JSON.parse(text);

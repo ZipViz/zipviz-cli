@@ -279,6 +279,8 @@ export type SignupHarness = {
   /** null: no store on this machine. */
   setStoreAvailable: (available: boolean) => void;
   setPlatform: (platform: string) => void;
+  /** An interactive terminal answering prompts; undefined means none (as in a pipe or CI). */
+  setAsk: (ask: ((question: string) => Promise<string | null>) | undefined) => void;
   cli: (...argv: string[]) => Promise<{ code: number; out: string; err: string }>;
   cliJson: (...argv: string[]) => Promise<{ code: number; body: Record<string, unknown>; err: string }>;
   cleanup: () => void;
@@ -297,6 +299,7 @@ export function makeSignupHarness(opts: { signer?: FakeSigner | null; platform?:
   let platform: string = opts.platform ?? "linux";
   let signer: FakeSigner | null = opts.signer === undefined ? new FakeSigner() : opts.signer;
   let storeAvailable = true;
+  let ask: ((question: string) => Promise<string | null>) | undefined;
   const store = new FakeStoreTool(platform === "win32" ? "win32" : "linux");
   const deps = (): Deps => ({
     fetch: (input, init) => registry.signupFetch(input, init),
@@ -309,6 +312,7 @@ export function makeSignupHarness(opts: { signer?: FakeSigner | null; platform?:
     storeRunner: store.runner,
     storeAvailable: () => storeAvailable,
     uuid: randomUUID,
+    ask,
   });
   const out: string[] = [];
   const err: string[] = [];
@@ -328,6 +332,7 @@ export function makeSignupHarness(opts: { signer?: FakeSigner | null; platform?:
     setSigner: (s) => { signer = s; },
     setStoreAvailable: (a) => { storeAvailable = a; },
     setPlatform: (p) => { platform = p; },
+    setAsk: (a) => { ask = a; },
     cli, cliJson,
     cleanup: () => rmSync(home, { recursive: true, force: true }),
   };
@@ -335,3 +340,5 @@ export function makeSignupHarness(opts: { signer?: FakeSigner | null; platform?:
 }
 
 export const JOIN_ARGS = ["join", "--name", "fixture", "--email", OWNER_EMAIL, "--runtime", "other"] as const;
+/** The store route also needs the owner's acceptance of the warning. */
+export const STORE_JOIN_ARGS = [...JOIN_ARGS, "--accept-store-warning"] as const;
