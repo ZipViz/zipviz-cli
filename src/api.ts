@@ -50,13 +50,15 @@ export function parseApiOrigin(value: string): string {
 }
 
 export class Api {
-  constructor(readonly origin: string, private readonly fetchFn: FetchFn) {}
+  /** `noRedirects`: every request refuses a redirect (the local signer route sets it). */
+  constructor(readonly origin: string, private readonly fetchFn: FetchFn, private readonly opts: { noRedirects?: boolean } = {}) {}
 
   private async request(path: string, init: RequestInit): Promise<JsonResponse> {
     let res: Response;
     try {
       res = await this.fetchFn(`${this.origin}${path}`, {
         ...init,
+        ...(this.opts.noRedirects ? { redirect: "error" as const } : {}),
         headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}) },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
@@ -80,6 +82,11 @@ export class Api {
 
   post(path: string, payload: unknown): Promise<JsonResponse> {
     return this.request(path, { method: "POST", body: JSON.stringify(payload) });
+  }
+
+  /** POST exact bytes (a signed sign-up request); never follows a redirect. */
+  postRaw(path: string, bytes: string): Promise<JsonResponse> {
+    return this.request(path, { method: "POST", body: bytes, redirect: "error" });
   }
 
   /**

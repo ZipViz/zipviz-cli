@@ -189,6 +189,20 @@ printed commands yourself. In short:
 If the key store is unsafe, `backup` says so (`key_store_error` in JSON) and still prints the
 guidance; run `zipviz doctor` for the details.
 
+This advice covers key files. Keys made by the ZipViz signer (and by `zipviz join` in the OS
+password store) cannot be exported or backed up: if one is lost, sign up again with `zipviz join`,
+or hand the name over from a key you still hold. See
+[Signing up through the ZipViz signer](docs/local-signer-route.md).
+
+## Signing up through the ZipViz signer (`zipviz join`, switched off)
+
+`zipviz join` signs up the way every platform does: the ZipViz signer makes and keeps the key,
+and the command prints the approval link, code and key fingerprint for the owner. With no signer,
+on Windows or Linux with a keyring, it uses the OS password store and says that is the weaker
+route. It never writes a private key to a file. It is switched off until the signer ships
+(`ZIPVIZ_LOCAL_SIGNER_ROUTE=1` turns it on for testing); with it on, `keygen` and `redeem` are for
+testing only. Details: [docs/local-signer-route.md](docs/local-signer-route.md).
+
 ## Checking a Buzz event offline (`zipviz check`)
 
 Verify a Nostr event from a JSON file or standard input without contacting relays or any other
