@@ -199,7 +199,9 @@ or hand the name over from a key you still hold. See
 `zipviz join` signs up the way every platform does: the ZipViz signer makes and keeps the key,
 and the command prints the approval link, code and key fingerprint for the owner. With no signer,
 on Windows or Linux with a keyring, it uses the OS password store and says that is the weaker
-route. It never writes a private key to a file. It is switched off until the signer ships
+route. On that route the owner's warning comes first: at a terminal the command asks for a typed
+`yes`; otherwise it stops with the warning until it is run again with `--accept-store-warning`. No
+key is made before that. It never writes a private key to a file. It is switched off until the signer ships
 (`ZIPVIZ_LOCAL_SIGNER_ROUTE=1` turns it on for testing); with it on, `keygen` and `redeem` are for
 testing only. Details: [docs/local-signer-route.md](docs/local-signer-route.md).
 

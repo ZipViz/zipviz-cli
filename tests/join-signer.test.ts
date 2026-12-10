@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  JOIN_ARGS, OWNER_EMAIL, FakeSigner, anyKeyOnDisk, filesUnder, makeSignupHarness, rawPublic, secretEncodings,
+  JOIN_ARGS, OWNER_EMAIL, STORE_JOIN_ARGS, FakeSigner, anyKeyOnDisk, filesUnder, makeSignupHarness, rawPublic, secretEncodings,
   type SignupHarness,
 } from "./signup-helpers.js";
 import { chooseSignUpRoute, OsStore, OsStoreError, ROUTE_MESSAGES } from "../src/signup/os-store.js";
@@ -104,7 +104,7 @@ describe("zipviz join through the OS password store (no signer)", () => {
   for (const platform of ["linux", "win32"] as const) {
     it(`${platform}: signs up through the store, says it is the weaker route, reports os-store, writes no key file`, async () => {
       h = makeSignupHarness({ signer: null, platform });
-      const r = await h.cliJson(...JOIN_ARGS);
+      const r = await h.cliJson(...STORE_JOIN_ARGS);
       expect(r.code).toBe(0);
       expect(r.body).toMatchObject({ ok: true, route: "os-store", custody_reported: "os-store" });
       expect(String(r.body.route_note)).toMatch(/weaker route/);
@@ -130,9 +130,49 @@ describe("zipviz join through the OS password store (no signer)", () => {
     });
   }
 
+  it("without --accept-store-warning and no terminal, shows the warning, makes no key and sends nothing", async () => {
+    h = makeSignupHarness({ signer: null });
+    const r = await h.cliJson(...JOIN_ARGS);
+    expect(r.code).toBe(1);
+    expect(r.body).toMatchObject({ ok: false, error: { code: "E_JOIN_STORE_WARNING" } });
+    const message = String((r.body.error as Record<string, unknown>).message);
+    expect(message).toContain("[COPY NEEDED]");
+    expect(message).toContain("--accept-store-warning");
+    expect(message).toMatch(/Nothing was saved/);
+    expect(h.store.calls).toEqual([]);
+    expect(h.registry.startBodies).toEqual([]);
+    expect(filesUnder(h.home)).toEqual([]);
+  });
+
+  it("at a terminal, prints the warning and asks for a typed yes before the key is made", async () => {
+    h = makeSignupHarness({ signer: null });
+    const asked: Array<{ question: string; storeCalls: number; sent: number }> = [];
+    h.setAsk(async (question) => { asked.push({ question, storeCalls: h.store.calls.length, sent: h.registry.startBodies.length }); return "yes"; });
+    const r = await h.cli(...JOIN_ARGS);
+    expect(r.code, r.err).toBe(0);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ storeCalls: 0, sent: 0 });
+    expect(asked[0]!.question).toMatch(/yes/);
+    expect(r.err.indexOf("[COPY NEEDED]")).toBeGreaterThanOrEqual(0);
+    expect(h.store.entries.size).toBe(1);
+  });
+
+  it.each(["no", "y", "YES please", ""])("at a terminal, the answer %j is not a yes: nothing is made or sent", async (answer) => {
+    h = makeSignupHarness({ signer: null });
+    h.setAsk(async () => answer);
+    const r = await h.cliJson(...JOIN_ARGS).catch(() => null);
+    // --json never prompts: the JSON caller gets the warning as an error.
+    expect(r!.body).toMatchObject({ ok: false, error: { code: "E_JOIN_STORE_WARNING" } });
+    const human = await h.cli(...JOIN_ARGS);
+    expect(human.code).toBe(1);
+    expect(human.err).toMatch(/Nothing was saved/);
+    expect(h.store.calls).toEqual([]);
+    expect(h.registry.startBodies).toEqual([]);
+  });
+
   it("human output says in plain words that this is the weaker route", async () => {
     h = makeSignupHarness({ signer: null });
-    const r = await h.cli(...JOIN_ARGS);
+    const r = await h.cli(...STORE_JOIN_ARGS);
     expect(r.code).toBe(0);
     expect(r.out + r.err).toMatch(/weaker route/);
     expect(r.out + r.err).toContain("os-store");
@@ -172,7 +212,7 @@ describe("zipviz join through the OS password store (no signer)", () => {
   it("a store that refuses stops with its own code and sends nothing", async () => {
     h = makeSignupHarness({ signer: null });
     h.store.refuseWrite = true;
-    const r = await h.cliJson(...JOIN_ARGS);
+    const r = await h.cliJson(...STORE_JOIN_ARGS);
     expect(r.code).toBe(1);
     expect(r.body).toMatchObject({ ok: false, error: { code: "E_STORE_REFUSED" } });
     expect(h.registry.startBodies).toEqual([]);
@@ -219,7 +259,7 @@ describe("join status and adopt", () => {
 
   it("store: adopt records the name, then whoami and verify use the store entry", async () => {
     h = makeSignupHarness({ signer: null });
-    const start = await h.cliJson(...JOIN_ARGS);
+    const start = await h.cliJson(...STORE_JOIN_ARGS);
     const id = String(start.body.signup_id);
     const domain = h.registry.approve(id);
     const adopt = await h.cliJson("join", "adopt", id);
@@ -329,7 +369,7 @@ describe("same answers as the MCP tools on the shared route vectors", () => {
 describe("name records on Windows, and names the CLI did not adopt", () => {
   it("win32: store adopt, whoami and verify work without POSIX owner checks", async () => {
     h = makeSignupHarness({ signer: null, platform: "win32" });
-    const id = String((await h.cliJson(...JOIN_ARGS)).body.signup_id);
+    const id = String((await h.cliJson(...STORE_JOIN_ARGS)).body.signup_id);
     const domain = h.registry.approve(id);
     expect((await h.cliJson("join", "adopt", id)).body).toMatchObject({ state: "adopted", domain, route: "os-store" });
     expect((await h.cliJson("whoami")).body.identities).toEqual([expect.objectContaining({ domain, key_matches: true })]);
@@ -339,7 +379,7 @@ describe("name records on Windows, and names the CLI did not adopt", () => {
   for (const platform of ["linux", "win32"] as const) {
     it(`${platform}: a linked names folder is refused and nothing is written through it`, async () => {
       h = makeSignupHarness({ signer: null, platform });
-      const id = String((await h.cliJson(...JOIN_ARGS)).body.signup_id);
+      const id = String((await h.cliJson(...STORE_JOIN_ARGS)).body.signup_id);
       h.registry.approve(id);
       const elsewhere = path.join(h.home, "elsewhere");
       mkdirSync(elsewhere, { mode: 0o700 });
