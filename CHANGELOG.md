@@ -11,6 +11,16 @@ All notable changes to this project are listed here.
   exits `0` instead of `12`. Any other `unknown` check (for example an unreachable registry) still
   exits `12`.
 
+### Security
+
+- `join` on the OS password store route shows the owner warning before the key is made. At a
+  terminal it asks for a typed `yes`; otherwise it stops with the warning (`E_JOIN_STORE_WARNING`)
+  until it is run again with `--accept-store-warning`. Nothing is made or sent before that.
+- Every human-mode output line is escaped for the terminal, including registry text that
+  `verify` prints (`created`, endpoint URL).
+- Registry answers are read with a 1 MiB cap; a larger answer is refused unread
+  (`E_RESPONSE_TOO_LARGE`).
+
 ## 0.1.0
 
 First public source release.

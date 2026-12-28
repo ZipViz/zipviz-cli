@@ -13,6 +13,8 @@ export type ProbeResponse =
   | { reached: false; sentAt: number; receivedAt: number };
 
 const PROBE_MAX_BYTES = 16 * 1024;
+/** No registry answer the CLI reads comes near this; anything larger is refused unread. */
+export const RESPONSE_MAX_BYTES = 1024 * 1024;
 
 /** Read at most `max` bytes of a response body; null if it is larger. */
 async function readCapped(res: Response, max: number): Promise<string | null> {
@@ -50,20 +52,23 @@ export function parseApiOrigin(value: string): string {
 }
 
 export class Api {
-  constructor(readonly origin: string, private readonly fetchFn: FetchFn) {}
+  /** `noRedirects`: every request refuses a redirect (the local signer route sets it). */
+  constructor(readonly origin: string, private readonly fetchFn: FetchFn, private readonly opts: { noRedirects?: boolean } = {}) {}
 
   private async request(path: string, init: RequestInit): Promise<JsonResponse> {
     let res: Response;
     try {
       res = await this.fetchFn(`${this.origin}${path}`, {
         ...init,
+        ...(this.opts.noRedirects ? { redirect: "error" as const } : {}),
         headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}) },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch {
       throw new CliError("E_NETWORK", `could not reach ${this.origin}`);
     }
-    const text = await res.text().catch(() => "");
+    const text = await readCapped(res, RESPONSE_MAX_BYTES).catch(() => "");
+    if (text === null) throw new CliError("E_RESPONSE_TOO_LARGE", `the answer from ${this.origin} was too large`);
     let body: Record<string, unknown> | null = null;
     try {
       const parsed: unknown = JSON.parse(text);
@@ -80,6 +85,11 @@ export class Api {
 
   post(path: string, payload: unknown): Promise<JsonResponse> {
     return this.request(path, { method: "POST", body: JSON.stringify(payload) });
+  }
+
+  /** POST exact bytes (a signed sign-up request); never follows a redirect. */
+  postRaw(path: string, bytes: string): Promise<JsonResponse> {
+    return this.request(path, { method: "POST", body: bytes, redirect: "error" });
   }
 
   /**

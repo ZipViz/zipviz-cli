@@ -10,14 +10,21 @@ export type Result = {
   exitCode?: number;
   ok?: boolean;
   rawOutput?: string;
+  /** Shown on stderr in human mode, and as `notice` in JSON. */
+  notice?: string;
 };
 
 export class Output {
   constructor(private readonly json: boolean, private readonly stdout: Writer, private readonly stderr: Writer) {}
 
   success(command: string, result: Result): number {
-    if (this.json) this.stdout(`${JSON.stringify({ ok: result.ok ?? true, command, ...result.data })}\n`);
-    else if (result.rawOutput !== undefined) this.stdout(result.rawOutput);
+    if (this.json) {
+      const notice = result.notice === undefined ? {} : { notice: result.notice };
+      this.stdout(`${JSON.stringify({ ok: result.ok ?? true, command, ...result.data, ...notice })}\n`);
+      return result.exitCode ?? 0;
+    }
+    if (result.notice !== undefined) for (const line of result.notice.split("\n")) this.stderr(`${escapeTerminal(line)}\n`);
+    if (result.rawOutput !== undefined) this.stdout(result.rawOutput);
     else for (const line of result.lines) this.stdout(`${line}\n`);
     return result.exitCode ?? 0;
   }
