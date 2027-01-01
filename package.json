@@ -36,11 +36,11 @@
     "@types/node": "22.20.8",
     "eslint": "9.39.4",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.75.0",
+    "typescript-eslint": "8.77.0",
     "vitest": "4.1.12"
   },
   "dependencies": {
-    "@noble/curves": "2.5.1",
+    "@noble/curves": "2.5.2",
     "@noble/hashes": "2.5.1",
     "@scure/base": "2.5.1"
   }
