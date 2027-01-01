@@ -2,6 +2,7 @@ import path from "node:path";
 import { CliError, usageError } from "./errors.js";
 import type { Result } from "./output.js";
 import type { Context } from "./commands.js";
+import { encryptedFilesNote } from "./keys.js";
 
 /**
  * `zipviz backup`: where the local keys live and how to back them up and restore them.
@@ -24,6 +25,8 @@ type KeyFileEntry = {
   /** Point-in-time metadata check only; never read as "will stay safe". */
   safe: boolean;
   error: { code: string; message: string } | null;
+  /** Only on a passphrase-encrypted .key.enc file, which this CLI cannot open. */
+  encrypted?: true;
 };
 
 export async function backup({ keys, parsed }: Context): Promise<Result> {
@@ -36,21 +39,31 @@ export async function backup({ keys, parsed }: Context): Promise<Result> {
   // opened), so a symlink, fifo, directory, foreign or loosely permissioned entry is
   // reported as unsafe instead of being listed as a key.
   let keyIds: string[] = [];
+  let encryptedFiles: string[] = [];
+  let relayKeys = 0;
   let storeError: { code: string; message: string } | null = null;
   try {
-    keyIds = await keys.list();
+    let recovery, warning;
+    ({ ids: keyIds, relayKeys, recovery, warning, encryptedFiles } = await keys.list());
+    if (recovery) storeError = { code: "E_KEY_RECOVERY", message: recovery };
+    else if (warning) storeError = { code: "E_KEY_UNSAFE", message: warning };
   } catch (e) {
     if (!(e instanceof CliError)) throw e;
     storeError = { code: e.code, message: e.message };
   }
   const keyFiles: KeyFileEntry[] = [];
-  for (const id of keyIds.slice(0, MAX_KEY_ENTRIES)) {
-    const err = await keys.inspect(id);
+  const listed = [
+    ...keyIds.map((id) => ({ id, file: keys.pathFor(id), encrypted: false })),
+    ...encryptedFiles.map((name) => ({ id: name.slice(0, -".key.enc".length), file: path.join(keys.dir, name), encrypted: true })),
+  ];
+  for (const { id, file, encrypted } of listed.slice(0, MAX_KEY_ENTRIES)) {
+    const err = await keys.inspect(id, file);
     keyFiles.push({
       key_id: id,
-      path: keys.pathFor(id),
+      path: file,
       safe: err === null,
       error: err ? { code: err.code, message: err.message } : null,
+      ...(encrypted ? { encrypted } : {}),
     });
   }
   const unsafeFiles = keyFiles.filter((k) => !k.safe);
@@ -61,7 +74,7 @@ export async function backup({ keys, parsed }: Context): Promise<Result> {
       message: `${unsafeFiles.length} of ${keyFiles.length} key file(s) failed safety checks (${first.message})`,
     };
   }
-  if (!storeError && keyIds.length > MAX_KEY_ENTRIES) {
+  if (!storeError && listed.length > MAX_KEY_ENTRIES) {
     storeError = {
       code: "E_KEY_UNSAFE",
       message: `${keys.dir} lists more than ${MAX_KEY_ENTRIES} key files; only the first ${MAX_KEY_ENTRIES} were checked`,
@@ -69,20 +82,25 @@ export async function backup({ keys, parsed }: Context): Promise<Result> {
   }
   const verified = storeError === null;
 
-  const h = shellQuote(home);
-  const dir = shellQuote(keys.dir);
+  const destination = '"$HOME/.zipviz"';
+  const dir = '"$HOME/.zipviz/keys"';
   const backupSteps = [
-    `umask 077 && tar -C ${h} -cpf ${archive} keys`,
+    `umask 077 && tar -C ${shellQuote(home)} -cpf ${archive} keys${verified ? "" : "    # fix what is reported above first, or the copy will hold it too"}`,
     `encrypt ${archive} (for example: gpg --symmetric ${archive}), keep the encrypted copy offline or on media you control, then delete the plain ${archive}`,
   ];
+  if (relayKeys) backupSteps.push("Keep all relay keys (*.x25519.*.key) in the encrypted archive. Losing one can make queued DMs unreadable.");
+  if (encryptedFiles.length) {
+    backupSteps.push(`${encryptedFilesNote(encryptedFiles)} The backup holds the file${encryptedFiles.length === 1 ? "" : "s"}, not the passphrase. `
+      + "Store the passphrase somewhere else. You need both to use the key.");
+  }
   // Never a glob or a bare chmod: chmod follows symlinks. The steps are offered only once
   // every listed entry passed the checks above, and each one re-checks at restore time
   // that its target is a real directory / regular file and not a symlink.
   const permissionSteps = verified
     ? [
-      `[ ! -L ${h} ] && [ -d ${dir} ] && [ ! -L ${dir} ] && chmod 700 ${dir}    # only if keys/ is a real directory, not a symlink`,
+      `[ ! -L ${destination} ] && [ -d ${dir} ] && [ ! -L ${dir} ] && chmod 700 ${dir}    # only if keys/ is a real directory, not a symlink`,
       ...keyFiles.map((k) => {
-        const p = shellQuote(k.path);
+        const p = `"$HOME/.zipviz/keys/${path.basename(k.path)}"`;
         return `[ -f ${p} ] && [ ! -L ${p} ] && chmod 600 ${p}    # only if it is a regular file, not a symlink`;
       }),
     ]
@@ -93,12 +111,13 @@ export async function backup({ keys, parsed }: Context): Promise<Result> {
   const restoreSteps = [
     `zipviz whoami    # first: note which keys this machine already has`,
     `decrypt the backup to ${archive}`,
-    `mkdir -p -m 700 ${h} && tar -C ${h} -xpkf ${archive} keys    # -k: never overwrite an existing key file`,
+    `mkdir -p -m 700 ${destination} && tar -C ${destination} -xpkf ${archive} keys    # -k: never overwrite an existing key file`,
     ...permissionSteps,
-    `zipviz doctor && zipviz whoami    # the public key must still match the registry`,
+    `zipviz doctor && zipviz whoami    # the public key must still match the registry${encryptedFiles.length
+      ? ". This version cannot check an encrypted key" : ""}`,
   ];
   const rules = [
-    "Copy the .key files byte for byte; do not convert or re-encode them (they are PKCS#8 PEM).",
+    `Copy all .key ${encryptedFiles.length ? "and .key.enc " : ""}files byte for byte. Do not convert or re-encode them.`,
     "Never paste a key file into chat, tickets, email, cloud notes or a repository, and never send it to ZipViz.",
     "The registry holds only your public key. This CLI cannot recover, rotate or revoke a lost key.",
     "zipviz keygen --force destroys the existing key; back up first.",
@@ -114,9 +133,9 @@ export async function backup({ keys, parsed }: Context): Promise<Result> {
     `format       ${format.store}`,
   ];
   if (storeError) lines.push(`key store    NOT CHECKED SAFE: ${storeError.message} (run: zipviz doctor)`);
-  if (keyFiles.length === 0 && !storeError) lines.push("key files    none found yet");
+  if (keyFiles.length === 0 && !relayKeys && !storeError) lines.push("key files    none found yet");
   for (const k of keyFiles) {
-    lines.push(k.safe ? `key file     ${k.path}` : `UNSAFE entry ${k.path}: ${k.error!.message}`);
+    lines.push(k.safe ? `key file     ${k.path}${k.encrypted ? "  (encrypted; this CLI version cannot open it)" : ""}` : `UNSAFE entry ${k.path}: ${k.error!.message}`);
   }
   lines.push(
     "",

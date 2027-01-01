@@ -54,14 +54,15 @@ async function readText(filename: string, deps: AnsCommandDeps): Promise<string>
   }
 }
 
-function parseJson(text: string, label: string): unknown {
+/** `exitCode` is 6 for a local file, 9 for a badge that was fetched. */
+function parseJson(text: string, label: string, exitCode: 6 | 9 = 6): unknown {
   if (hasDuplicateMembers(text)) {
-    throw new CliError("ANS_INPUT_INVALID", `${label} contains a duplicate JSON object member`, 6);
+    throw new CliError("ANS_INPUT_INVALID", `${label} contains a duplicate JSON object member`, exitCode);
   }
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new CliError("E_INPUT_NOT_JSON", `${label} is not valid JSON`, 6);
+    throw new CliError("E_INPUT_NOT_JSON", `${label} is not valid JSON`, exitCode);
   }
 }
 
@@ -225,7 +226,7 @@ export async function checkAns({ parsed }: { parsed: Parsed }, deps: AnsCommandD
     evidence = {
       identityChainPem: await readText(certPath!, deps),
       trustAnchorPem,
-      badge: parseJson(badgeText, "badge"),
+      badge: fetched ? parseJson(badgeText, "the fetched badge", 9) : parseJson(badgeText, "badge"),
       raKey,
       kmsKey,
     };

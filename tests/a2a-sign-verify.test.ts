@@ -123,6 +123,32 @@ describe("JWK parsing, thumbprints and signing", () => {
     );
   });
 
+  it("leaves out other key types, and still refuses a set with a malformed, secret or private key", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const good = publicKey.export({ format: "jwk" });
+    const p384 = generateKeyPairSync("ec", { namedCurve: "secp384r1" });
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const rsaJwk = rsa.publicKey.export({ format: "jwk" });
+    const others = [
+      rsaJwk, { kty: "OKP", crv: "X25519", x: good.x },
+      p384.publicKey.export({ format: "jwk" }), { kty: "future" },
+    ];
+    expect(parseJwks({ keys: [...others, good] })).toEqual([{ kty: "OKP", crv: "Ed25519", x: good.x }]);
+    for (const bad of [
+      null, {}, { kty: "OKP" }, { kty: "EC", crv: 1 }, { kty: "OKP", crv: "Ed25519", x: "AA" },
+      privateKey.export({ format: "jwk" }), p384.privateKey.export({ format: "jwk" }),
+      { kty: "RSA", n: "AQAB", e: "AQAB", d: "AQAB" }, { kty: "oct", k: "AQAB" },
+      { kty: "RSA" }, { kty: "RSA", n: "AQAB", e: "not base64url!" }, { kty: "RSA", n: "AQAB", e: "AQAB", kid: 123 },
+      { kty: "oct" }, { kty: "" }, { kty: "OKP", crv: "" }, { kty: "OKP", crv: "X25519" }, { kty: "EC", crv: "P-384", x: good.x },
+      { ...good, k: "AQAB" }, { kty: "EC", crv: "P-384", x: "AA", y: "AA" }, { kty: "OKP", crv: "X25519", x: "AA" }, { kty: "RSA", n: "AA", e: "AA" },
+      { ...rsaJwk, e: "not base64url!" }, { ...rsaJwk, e: "" }, { ...rsaJwk, e: undefined },
+      { kty: "OKP", crv: "P-256", x: "AA" }, { kty: "OKP", crv: "P-384", x: good.x }, { kty: "EC", crv: "Ed25519", x: good.x, y: good.x },
+      { kty: "EC", crv: "X25519", x: good.x, y: good.x },
+    ]) {
+      expect(() => parseJwks({ keys: [good, bad] })).toThrow(expect.objectContaining({ name: "KeyError" }));
+    }
+  });
+
   it("derives the RFC 7638 thumbprint for the RFC 8037 Ed25519 key", () => {
     const jwk = parsePublicJwk({
       kty: "OKP",

@@ -264,6 +264,10 @@ describe("zipviz check --ans badge lookup", () => {
     certificate = readFileSync(cert, "utf8");
     const listening = https.createServer({ key: readFileSync(key), cert: certificate }, (req, res) => {
       requests.push(req.url ?? "/");
+      if (req.url === "/broken" || req.url === "/duplicate") {
+        res.writeHead(200, { "content-type": "application/json" }).end(req.url === "/broken" ? "{broken" : '{"a":1,"a":2}');
+        return;
+      }
       if (req.url === "/redirect") {
         res.writeHead(302, { location: "https://10.0.0.1/stolen" }).end();
         return;
@@ -317,5 +321,16 @@ describe("zipviz check --ans badge lookup", () => {
     expect(redirected.code).toBe(9);
     expect(JSON.parse(redirected.stdout).error.code).toBe("FETCH_ADDRESS_REFUSED");
     expect(requests).toEqual(["/v1/agents/example", "/redirect"]);
+
+    // Check both sources for the same malformed input.
+    for (const [route, code] of [["broken", "E_INPUT_NOT_JSON"], ["duplicate", "ANS_INPUT_INVALID"]] as const) {
+      const bad = await cli([...args, "--badge-url", `https://badge.test/${route}`], { net: netDeps });
+      const input = route === "broken" ? "{broken" : '{"a":1,"a":2}';
+      const local = await cli([...args, "--badge", write(dir, route + ".json", input)]);
+      expect(local.code).toBe(6);
+      expect(JSON.parse(local.stdout).error.code).toBe(code);
+      expect.soft(bad.code, route).toBe(9);
+      expect.soft(JSON.parse(bad.stdout).error).toMatchObject({ code, message: expect.stringContaining("the fetched badge") });
+    }
   });
 });

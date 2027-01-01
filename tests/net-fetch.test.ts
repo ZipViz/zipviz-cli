@@ -226,6 +226,27 @@ describe("fetchJson URL, DNS and address policy", () => {
     lookup.mockRestore();
   });
 
+  it.each(["ENETUNREACH", "EHOSTUNREACH"])("tries the next checked address after %s without resolving again", async (code) => {
+    const answers = ["::1", "127.0.0.1"];
+    const resolve = vi.fn(async () => answers);
+    const connect = vi.spyOn(https.Agent.prototype, "createConnection").mockImplementationOnce(() => {
+      answers[1] = "127.0.0.2"; // A later change must not replace a checked address.
+      const socket = new net.Socket();
+      process.nextTick(() => socket.destroy(Object.assign(new Error(code), { code })));
+      return socket;
+    });
+    try {
+      const result = await get("https://card.test/", {
+        resolve, isAllowedAddress: (ip) => ip === "::1" || ip === "127.0.0.1",
+      });
+      expect(JSON.parse(result.text)).toEqual({ ok: true });
+      expect(resolve).toHaveBeenCalledOnce();
+      expect(connect.mock.calls.map(([options]) => options.host)).toEqual(["::1", "127.0.0.1"]);
+    } finally {
+      connect.mockRestore();
+    }
+  });
+
   it("resolves and pins once per hop so DNS rebinding cannot change the socket destination", async () => {
     let resolves = 0;
     const request = vi.spyOn(https, "request");

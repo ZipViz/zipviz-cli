@@ -66,7 +66,7 @@ describe.skipIf(isRoot)("zipviz backup: key files the owner cannot read", () => 
   it("still verifies an owner-readable 0600 key and offers guarded per-file steps", async () => {
     h = makeHarness();
     await h.cli("keygen", "--name", "sophie");
-    const file = path.join(h.home, ".zipviz", "keys", "sophie.z.viz.key");
+    const file = '"$HOME/.zipviz/keys/sophie.z.viz.key"';
     const { body } = await h.cliJson("backup");
     expect(body.key_store_error).toBeNull();
     expect((body.key_files as KeyFile[])[0]).toMatchObject({ safe: true, error: null });

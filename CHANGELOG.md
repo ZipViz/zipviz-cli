@@ -2,14 +2,40 @@
 
 All notable changes to this project are listed here.
 
-## Unreleased
+## 0.2.0
+
+### Fixed
+
+- After an invite is used, `redeem` reopens the assigned key before removing the old name.
+  If it cannot confirm the key, it gives recovery steps and reports `E_KEY_NOT_RENAMED`.
+- If registration or key replacement leaves a `.recovery` file, `whoami`, `doctor` and `backup`
+  show its location. Keep all copies until you verify the registered key.
+- `verify` reports registry refusals separately from a signature mismatch. An interrupted
+  success response gives `E_NETWORK`. An interrupted error response keeps its HTTP status.
+- A card for another name or without a usable public key stops verification and invite
+  issuance or revocation. `whoami` marks the comparison unknown and exits `3`.
+- Agent Card verification uses supported keys in mixed public key sets and reports each
+  signature's key source even when it reuses a downloaded set.
+- `link sign` checks the Nostr public key. `link verify` rejects signing options.
+- Invalid JSON and duplicate fields in a downloaded ANS badge give exit `9`.
+  The same errors in a local file give exit `6`.
+- `backup` warns when a copy would include a reported problem. Command detection
+  skips option values, including values that look like commands or flags.
+- If a network or host is unreachable, a card download tries the next checked
+  address within the original time limit.
+- `verify` reports a gateway 404 as `E_REGISTRY`. It reports `E_NOT_REGISTERED`
+  only when the registry says the agent was not found.
 
 ### Changed
 
+- Updated `@noble/curves`, `@noble/hashes` and `@scure/base` to 2.5.1.
 - `doctor`: the `invites` check is informational. It stays `unknown` until the registry has a
   read-only invite signal, but no longer affects the result or exit code, so a working setup now
   exits `0` instead of `12`. Any other `unknown` check (for example an unreachable registry) still
   exits `12`.
+- `redeem` accepts a chosen name of up to 20 characters in the issuer's namespace.
+  For a chosen name ending in a hyphen and four digits, use a default key.
+  This protects existing identities with assigned digits in the shared namespace.
 
 ### Security
 
@@ -20,6 +46,8 @@ All notable changes to this project are listed here.
   `verify` prints (`created`, endpoint URL).
 - Registry answers are read with a 1 MiB cap; a larger answer is refused unread
   (`E_RESPONSE_TOO_LARGE`).
+- `verify` and `invite --execute` stop on a suspended identity. `whoami` lists it in
+  `skipped` with `E_IDENTITY_SUSPENDED` and exits `3`.
 
 ## 0.1.0
 

@@ -1,10 +1,11 @@
 // The route is off unless ZIPVIZ_LOCAL_SIGNER_ROUTE=1. Off, the
 // command line is exactly what it was: no join command, the same help, and
 // keygen and redeem with no notice. On, key files are test-only.
+import { rename } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { USAGE } from "../src/main.js";
 import { makeHarness, type Harness } from "./harness.js";
-import { makeSignupHarness, type SignupHarness } from "./signup-helpers.js";
+import { JOIN_ARGS, makeSignupHarness, type SignupHarness } from "./signup-helpers.js";
 
 let h: Harness | null = null;
 let s: SignupHarness | null = null;
@@ -89,6 +90,29 @@ describe("switched on: key files are for testing only", () => {
     const r = await s.cliJson("redeem", code, "--name", "fixture", "--api", "http://127.0.0.1:8787");
     expect(r.code).toBe(0);
     expect(String(r.body.notice)).toMatch(/test only/i);
+  });
+
+  it("names recovery files without opening them outside test mode", async () => {
+    s = makeSignupHarness();
+    const { body } = await s.cliJson("keygen");
+    const saved = body.key_path + ".interrupted.recovery";
+    await rename(String(body.key_path), saved);
+    const result = JSON.stringify((await s.cliJson("whoami")).body);
+    expect(result).toContain(saved);
+    expect(result).not.toContain(body.public_key);
+    s.env.ZIPVIZ_KEY_FILE_MODE = "test-only";
+    expect(JSON.stringify((await s.cliJson("whoami")).body)).toContain(saved);
+  });
+
+  it("still names the file when a signer lookup is offline", async () => {
+    s = makeSignupHarness();
+    const id = String((await s.cliJson(...JOIN_ARGS)).body.signup_id);
+    s.registry.approve(id);
+    expect((await s.cliJson("join", "adopt", id)).code).toBe(0);
+    const file = String((await s.cliJson("keygen")).body.key_path);
+    await rename(file, file + ".saved.recovery");
+    s.registry.signupFetch = async () => { throw new Error(); };
+    expect(JSON.stringify((await s.cliJson("whoami")).body)).toContain(file + ".saved.recovery");
   });
 
   it("whoami and verify never open a key file outside test mode", async () => {

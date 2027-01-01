@@ -1,9 +1,9 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { constants } from "node:fs";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
+import { closeSync, constants, linkSync, openSync, unlinkSync, writeFileSync, type BigIntStats } from "node:fs";
 import { link, lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { CliError } from "./errors.js";
-import { isValidVizAgentDomain } from "./viz.js";
+import { isValidVizAgentDomain, VIZ_DOMAIN_LABEL_RE } from "./viz.js";
 
 export const DEFAULT_KEY_ID = "default";
 
@@ -12,19 +12,47 @@ export function isValidKeyId(id: string): boolean {
   return id === DEFAULT_KEY_ID || isValidVizAgentDomain(id);
 }
 
+// The DM service stores one file per X25519 key, including older keys for queued DMs.
+// It supports more than two labels before .viz and shortens domains over 200 bytes.
+function isRelayKeyFile(name: string): boolean {
+  const prefix = /^(.+)\.x25519\.[0-9a-f]{16}\.key$/.exec(name)?.[1];
+  if (!prefix || prefix.length > 200) return false;
+  if (prefix.endsWith(".viz")) return prefix.slice(0, -4).split(".").every(label => VIZ_DOMAIN_LABEL_RE.test(label));
+  // 183 bytes of the original domain, possibly mid-label, then a 16-hex domain hash.
+  if (prefix.length !== 200 || !/\.[0-9a-f]{16}$/.test(prefix)) return false;
+  const labels = prefix.slice(0, 183).split(".");
+  const tail = labels.pop()!;
+  return labels.every(label => VIZ_DOMAIN_LABEL_RE.test(label))
+    && (tail === "" || VIZ_DOMAIN_LABEL_RE.test(tail) || /^[a-z0-9][a-z0-9-]{0,60}-$/.test(tail));
+}
+
 const unsafe = (message: string) => new CliError("E_KEY_UNSAFE", message);
 const KEY_FILE_MAX_BYTES = 64 * 1024;
+const ENCRYPTED_SUFFIX = ".key.enc";
+
+/** A passphrase-encrypted key made by another CLI version, including one staged for rotation. */
+function isEncryptedKeyFile(name: string): boolean {
+  const stem = name.slice(0, -ENCRYPTED_SUFFIX.length);
+  const staged = /^\.(.+)\.(?:pending|(?:pending|session)-[0-9a-f]{16})$/.exec(stem)?.[1];
+  return isValidKeyId(staged ?? stem);
+}
+
+/** This CLI cannot open these files: say that they are here, and what to keep. */
+export function encryptedFilesNote(files: string[]): string {
+  const one = files.length === 1;
+  return `Found ${files.length} encrypted key file${one ? "" : "s"}: ${files.join(", ")}. This version of zipviz cannot open ${one ? "it" : "them"}. `
+    + `Keep both the file${one ? " and its passphrase" : "s and their passphrases"}.`;
+}
 
 function unreadable(what: string, e: unknown): CliError {
   return new CliError("E_KEY_UNREADABLE", `cannot open ${what}: ${(e as NodeJS.ErrnoException).code ?? "unknown error"}`);
 }
 
-async function readPrivateKey(
+async function readSafeFile(
   pathname: string,
-  missing: () => CliError,
-  label: string,
-  allowP256 = true,
-): Promise<KeyObject> {
+  missing = () => new CliError("E_KEY_CONFLICT", `${pathname} disappeared`),
+  label = pathname,
+): Promise<Buffer> {
   let handle;
   try {
     handle = await open(pathname, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -34,7 +62,6 @@ async function readPrivateKey(
     if (code === "ELOOP") throw unsafe(`${label} is a symlink (ELOOP); refusing to follow it`);
     throw unreadable(label, e);
   }
-  let pem: Buffer;
   try {
     const st = await handle.stat();
     if (!st.isFile()) throw new CliError("E_KEY_UNSAFE", `${label} is not a regular file`);
@@ -46,11 +73,21 @@ async function readPrivateKey(
       throw new CliError("E_KEY_UNSAFE", `${label} must not be readable by group or others${hint}`);
     }
     if (st.size > KEY_FILE_MAX_BYTES) throw new CliError("E_KEY_UNSAFE", `${label} exceeds the 64 KiB limit`);
-    pem = await handle.readFile();
-    if (pem.byteLength > KEY_FILE_MAX_BYTES) throw new CliError("E_KEY_UNSAFE", `${label} exceeds the 64 KiB limit`);
+    const bytes = await handle.readFile();
+    if (bytes.byteLength > KEY_FILE_MAX_BYTES) throw new CliError("E_KEY_UNSAFE", `${label} exceeds the 64 KiB limit`);
+    return bytes;
   } finally {
     await handle.close();
   }
+}
+
+async function readPrivateKey(
+  pathname: string,
+  missing: () => CliError,
+  label: string,
+  allowP256 = true,
+): Promise<KeyObject> {
+  const pem = await readSafeFile(pathname, missing, label);
   let privateKey: KeyObject;
   try {
     if (!/^-----BEGIN PRIVATE KEY-----/.test(pem.toString("utf8").trimStart())) {
@@ -72,6 +109,88 @@ async function readPrivateKey(
 
 export async function readPrivateKeyFile(pathname: string): Promise<KeyObject> {
   return readPrivateKey(pathname, () => new CliError("E_NO_KEY", `no key file at ${pathname}`), pathname);
+}
+
+export class KeyRecoveryError extends CliError {}
+
+const sameFile = async (file: string, expected: BigIntStats) => {
+  const current = await lstat(file, { bigint: true });
+  return current.dev === expected.dev && current.ino === expected.ino;
+};
+
+/** Move the entry aside first so the final check covers the file actually being removed. */
+async function retire(file: string, expected: BigIntStats, contents: Buffer, confirm: () => Promise<void>): Promise<void> {
+  const saved = `${file}.${randomUUID()}.recovery`;
+  const check = async () => {
+    if (!await sameFile(saved, expected) || !contents.equals(await readSafeFile(saved))) {
+      throw new CliError("E_KEY_CONFLICT", `${file} changed`);
+    }
+  };
+  await rename(file, saved);
+  try {
+    await check();
+    await confirm();
+    await check();
+  } catch (error) {
+    // Restore only to an empty path. A later file at the original name stays in place.
+    try {
+      await link(saved, file);
+      await check();
+      if (!await sameFile(file, expected)) throw error;
+      await unlink(saved);
+    } catch {
+      throw new KeyRecoveryError("E_KEY_CONFLICT", `Keep the recovery file ${saved} and check it before removing any key.`);
+    }
+    throw error;
+  }
+  await unlink(saved).catch(() => {
+    throw new KeyRecoveryError("E_KEY_UNSAFE", `A copy remains at ${saved}. Check your backup before removing it.`);
+  });
+}
+
+// Only a complete lock becomes visible at the shared name.
+function publishLock(lock: string, owner: string): void {
+  const temp = `${lock}.${randomUUID()}`;
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, owner);
+    } finally {
+      closeSync(fd);
+    }
+    linkSync(temp, lock);
+  } finally {
+    try { unlinkSync(temp); } catch { /* A temporary file never blocks a writer. */ }
+  }
+}
+
+// Older locks contain just the PID. Never remove a busy lock, even if its writer stopped.
+async function lockBusy(lock: string): Promise<CliError> {
+  const body = await readSafeFile(lock).then((b) => b.toString(), () => "");
+  const match = /^([1-9][0-9]{0,9})(?: [a-f0-9-]{36})?\n?$/.exec(body);
+  let status = "Cannot tell whether the writer is running";
+  if (match) {
+    const pid = Number(match[1]);
+    try {
+      process.kill(pid, 0);
+      status = `Process ${pid} is running`;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "EPERM") status = `Process ${pid} is running`;
+      if (code === "ESRCH") status = `Process ${pid} has stopped`;
+    }
+  }
+  return new CliError("E_KEY_BUSY", `${status}. Wait for any writer to finish. `
+    + `Only after confirming no command is using the key, remove the leftover lock ${lock}. `
+    + "Keep the key and check the registered name if an invite may have been used.");
+}
+
+// Let pending file operations finish before releasing either lock and re-raising a signal.
+let writers = 0;
+let interrupted: NodeJS.Signals | undefined;
+const signals = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const;
+function stop(signal: NodeJS.Signals): void {
+  interrupted ??= signal;
 }
 
 export class KeyStore {
@@ -151,31 +270,67 @@ export class KeyStore {
     }
   }
 
-  /** Generate an Ed25519 key; the PEM is written straight to a 0600 file. */
+  /** Serialize writes across CLI processes, including the wait for a registration response. */
+  async exclusive<T>(id: string, action: () => Promise<T>): Promise<T> {
+    if (!isValidKeyId(id)) throw new CliError("E_USAGE", `invalid key id: ${id}`, 2);
+    if (!await this.checkDir()) throw new CliError("E_NO_KEY", `no local key ${id}`);
+    const lock = path.join(this.dir, `.${id}.lock`);
+    const owner = `${process.pid} ${randomUUID()}\n`;
+    if (writers++ === 0) for (const signal of signals) process.on(signal, stop);
+    let held = false;
+    try {
+      try {
+        publishLock(lock, owner);
+        held = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw await lockBusy(lock);
+        throw unreadable(lock, error);
+      }
+      return await action();
+    } finally {
+      if (held) {
+        try {
+          if ((await readSafeFile(lock)).toString() === owner) unlinkSync(lock);
+        } catch { /* A leftover lock is reported on the next write. */ }
+      }
+      if (--writers === 0) {
+        for (const signal of signals) process.off(signal, stop);
+        const signal = interrupted;
+        interrupted = undefined;
+        if (signal) process.kill(process.pid, signal);
+      }
+    }
+  }
+
   async generate(id: string, force: boolean): Promise<{ path: string; publicKey: string }> {
     const file = this.pathFor(id);
-    if (!force && (await this.exists(id))) {
-      throw new CliError("E_KEY_EXISTS", `a key already exists at ${file} (use --force to replace it)`);
-    }
     await this.ensureDir();
+    return this.exclusive(id, () => this.generateLocked(file, force));
+  }
+
+  private async generateLocked(file: string, force: boolean): Promise<{ path: string; publicKey: string }> {
+    const previous = await lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw unreadable(file, error);
+    });
+    if (previous && !force) throw new CliError("E_KEY_EXISTS", `a key already exists at ${file} (use --force to replace it)`);
+    if (previous && !previous.isFile()) throw unsafe(`${file} is not a regular file`);
+    const contents = previous && await readSafeFile(file);
     const { privateKey } = generateKeyPairSync("ed25519");
     const pem = privateKey.export({ format: "pem", type: "pkcs8" });
-    const tmp = path.join(this.dir, `.${id}.${process.pid}.${Date.now()}.tmp`);
+    const tmp = `${file}.${randomUUID()}.tmp`;
     const handle = await open(tmp, "wx", 0o600);
     try {
-      await handle.writeFile(pem);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    try {
-      if (force) {
-        await rename(tmp, file);
-      } else {
-        // link() fails if the target exists, so a racing keygen cannot be clobbered.
-        await link(tmp, file);
-        await unlink(tmp);
+      try {
+        await handle.writeFile(pem);
+        await handle.sync();
+      } finally {
+        await handle.close();
       }
+      const publish = () => link(tmp, file);
+      if (previous && contents) await retire(file, previous, contents, publish);
+      else await publish();
+      await unlink(tmp);
     } catch (e) {
       await unlink(tmp).catch(() => undefined);
       if ((e as NodeJS.ErrnoException).code === "EEXIST") {
@@ -195,12 +350,32 @@ export class KeyStore {
     return new LocalKey(id, file, privateKey);
   }
 
-  /** Rename a key to a new id, refusing to replace an existing key. */
-  async adopt(from: string, to: string): Promise<string> {
+  /** Keep the original until the assigned file opens as the key sent to the registry. */
+  async adopt(from: string, to: string, publicKey: string): Promise<string> {
+    return this.exclusive(to, () => this.adoptLocked(from, to, publicKey));
+  }
+
+  private async adoptLocked(from: string, to: string, publicKey: string): Promise<string> {
     const src = this.pathFor(from);
     const dst = this.pathFor(to);
+    const changed = () => new CliError("E_KEY_CONFLICT", "key changed during registration");
+    if ((await this.load(from)).publicKey !== publicKey) throw changed();
     await link(src, dst);
-    await unlink(src);
+    const linked = await lstat(dst, { bigint: true });
+    const contents = await readSafeFile(dst);
+    const discardLink = async (file: string, keep: string) => {
+      if (!await sameFile(keep, linked) || !await sameFile(file, linked)) throw changed();
+      await retire(file, linked, contents, async () => {
+        if (!await sameFile(keep, linked)) throw changed();
+      });
+    };
+    try {
+      if ((await this.load(to)).publicKey !== publicKey) throw changed();
+    } catch (error) {
+      await discardLink(dst, src);
+      throw error;
+    }
+    await discardLink(src, dst);
     return dst;
   }
 
@@ -211,9 +386,11 @@ export class KeyStore {
    * Returns null when the entry passes, or the CliError load() would raise for it.
    * Point-in-time only: callers must not assume the entry stays this way.
    */
-  async inspect(id: string): Promise<CliError | null> {
-    const file = this.pathFor(id);
-    const label = `key ${id}`;
+  async inspect(id: string, file = this.pathFor(id)): Promise<CliError | null> {
+    return this.inspectFile(file, `key ${id}`);
+  }
+
+  private async inspectFile(file: string, label: string, relay = false): Promise<CliError | null> {
     let st;
     try {
       st = await lstat(file);
@@ -234,23 +411,67 @@ export class KeyStore {
     if ((st.mode & 0o400) === 0) {
       return new CliError("E_KEY_UNREADABLE", `cannot open ${label}: EACCES (owner has no read permission)`);
     }
+    if (relay && (st.nlink !== 1 || (st.mode & 0o100) !== 0)) {
+      return unsafe("relay keys must have a single link and mode 0600 or 0400");
+    }
     if (st.size > KEY_FILE_MAX_BYTES) return unsafe(`${label} exceeds the 64 KiB limit`);
     return null;
   }
 
-  async list(): Promise<string[]> {
-    if (!(await this.checkDir())) return [];
+  async list(showPublicKeys = false): Promise<{
+    ids: string[]; relayKeys: number; recovery?: string; warning?: string;
+    /** The .key.enc files, which this CLI cannot open. They are not in `ids`. */
+    encryptedFiles: string[];
+  }> {
+    if (!(await this.checkDir())) return { ids: [], relayKeys: 0, encryptedFiles: [] };
     let names: string[];
     try {
       names = await readdir(this.dir);
-    } catch {
-      return [];
+    } catch (e) {
+      throw unreadable(this.dir, e);
     }
-    return names
-      .filter((n) => n.endsWith(".key"))
-      .map((n) => n.slice(0, -4))
-      .filter(isValidKeyId)
-      .sort();
+    const ids: string[] = [];
+    const encryptedFiles: string[] = [];
+    let unknown = 0;
+    let unknownEncrypted = 0;
+    let relayKeys = 0;
+    let relayError: CliError | null = null;
+    for (const name of names.sort()) {
+      if (name.endsWith(ENCRYPTED_SUFFIX)) {
+        if (isEncryptedKeyFile(name)) encryptedFiles.push(name);
+        else unknownEncrypted++;
+      }
+      if (!name.endsWith(".key")) continue;
+      if (isRelayKeyFile(name)) {
+        relayKeys++;
+        relayError ??= await this.inspectFile(path.join(this.dir, name), "relay key", true);
+        continue;
+      }
+      const id = name.slice(0, -4);
+      if (isValidKeyId(id)) ids.push(id);
+      else unknown++;
+    }
+    const unrecognized = (count: number, form: string) => count
+      ? `Found ${count} unrecognized ${form} file name${count === 1 ? "" : "s"} in the key directory.` : undefined;
+    const incomplete = names.some((name) => name.endsWith(".ref"))
+      ? `The archive is incomplete. OS key references (.ref) do not contain signing keys. Those keys are in the system store `
+        + `of the machine that made them, and this version of zipviz cannot open them or back them up.`
+      : undefined;
+    const warning = [incomplete, unrecognized(unknown, ".key"), unrecognized(unknownEncrypted, ENCRYPTED_SUFFIX), relayError?.message].filter(Boolean).join(" ") || undefined;
+    const saved = [];
+    for (const name of names.filter((n) => /\.key\..+\.recovery$/s.test(n)).sort()) {
+      const file = path.join(this.dir, name);
+      if (!showPublicKeys) saved.push(file);
+      else {
+        const key = await readPrivateKey(file, () => new CliError("E_NO_KEY", file), file, false)
+          .then(publicKeyHex, () => "could not safely read this key");
+        saved.push(`${file} (${key})`);
+      }
+    }
+    if (!saved.length) return { ids, relayKeys, warning, encryptedFiles };
+    return { ids, relayKeys, warning, encryptedFiles, recovery: `Keep and back up these recovery files: ${saved.join(", ")}. `
+      + "Compare public keys with the registry before restoring a matching key to an unused .key path. Never overwrite a key."
+      + (warning ? ` ${warning}` : "") };
   }
 }
 

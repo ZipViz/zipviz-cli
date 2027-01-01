@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { shellQuote } from "../src/backup.js";
@@ -23,6 +24,71 @@ function snapshot(root: string): Record<string, string> {
 }
 
 describe("zipviz backup", () => {
+  it("warns about an incomplete archive with OS key references from another CLI", async () => {
+    h = makeHarness();
+    await h.cli("keygen");
+    writeFileSync(path.join(keysDir(), "leaf.z.viz.ref"), "placeholder", { mode: 0o600 });
+    const { body } = await h.cliJson("backup");
+    expect(body.key_store_error).toMatchObject({ message: expect.stringMatching(/incomplete.*machine that made them.*cannot open them/i) });
+    expect((await h.cli("backup")).out).toMatch(/incomplete.*machine that made them.*cannot open them/i);
+  });
+
+  it("restores into the destination shell's home, even with spaces", async () => {
+    h = makeHarness();
+    expect((await h.cli("keygen")).code).toBe(0);
+    const { body } = await h.cliJson("backup");
+    const destination = path.join(h.home, "new home");
+    mkdirSync(destination);
+    const execute = (step: string) => execFileSync("sh", ["-ec", step], {
+      cwd: destination, env: { HOME: destination, PATH: process.env.PATH }, stdio: "ignore",
+    });
+    execute((body.backup_steps as string[])[0]!);
+    renameSync(path.join(h.home, ".zipviz"), path.join(h.home, "offline"));
+    for (const step of body.restore_steps as string[]) {
+      if (step.includes("tar -C") || step.includes("chmod ")) execute(step);
+    }
+    const dir = path.join(destination, ".zipviz", "keys");
+    expect(lstatSync(dir).mode & 0o777).toBe(0o700);
+    expect(lstatSync(path.join(dir, "default.key")).mode & 0o777).toBe(0o600);
+    expect(readdirSync(h.home)).not.toContain(".zipviz");
+  });
+
+  it("includes current and older relay keys in DM backup advice without listing identities for them", async () => {
+    h = makeHarness();
+    await h.cli("keygen", "--name", "alpha");
+    const prefix = ["a".repeat(60), "b".repeat(60), "c".repeat(61)].join(".");
+    for (const owner of ["alpha.z.viz", "deep.alpha.z.viz", `${prefix}.0123456789abcdef`]) {
+      writeFileSync(path.join(keysDir(), `${owner}.x25519.0123456789abcdef.key`), "placeholder", { mode: 0o600 });
+    }
+    const { body } = await h.cliJson("backup");
+    expect(body.key_store_error).toBeNull();
+    expect(body.key_files).toHaveLength(1);
+    expect((body.backup_steps as string[]).join(" ")).toMatch(/relay.*DM/);
+    expect((await h.cli("backup")).out).toContain(".x25519.");
+  });
+
+  it("warns about relay lookalikes and withholds permission steps", async () => {
+    h = makeHarness();
+    await h.cli("keygen");
+    for (const stem of ["default.x25519.0123456789abcdef", "bad-.viz.x25519.0123456789abcdef",
+      "unit.z.viz.x25519.0123456789abcdeF", "unit.z.viz.x25519.0123456789abcde", "unit.z.viz.x25519.0123456789abcdef0"]) {
+      writeFileSync(path.join(keysDir(), `${stem}.key`), "placeholder", { mode: 0o600 });
+    }
+    const { body } = await h.cliJson("backup");
+    expect(body.key_store_error).toMatchObject({ code: "E_KEY_UNSAFE", message: expect.stringContaining("5 unrecognized") });
+    expect((body.restore_steps as string[]).join(" ")).toContain("permission step withheld");
+  });
+
+  it("warns about an unrecognized .key file even when there are no identities", async () => {
+    h = makeHarness();
+    mkdirSync(keysDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(keysDir(), "backup copy.key"), "placeholder", { mode: 0o600 });
+    const { body } = await h.cliJson("backup");
+    expect(body.key_store_error).toMatchObject({ code: "E_KEY_UNSAFE", message: expect.stringContaining("unrecognized") });
+    expect(body.key_files).toEqual([]);
+    expect((await h.cli("backup")).out).toContain("permission step withheld");
+  });
+
   it("prints the key paths and backup/restore steps with a stable JSON shape and exit 0", async () => {
     h = makeHarness();
     await h.cli("keygen", "--name", "sophie");

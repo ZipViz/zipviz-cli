@@ -18,24 +18,10 @@ export const INVITE_CODE_RE = /^zvi_[A-Za-z0-9_-]{43}$/;
 export const INVITE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const PUBLIC_KEY_HEX_RE = /^[0-9a-fA-F]{64}$/;
 
-/**
- * A free name is `<chosen>-NNNN.<namespace>.viz` and ZipViz assigns the four
- * digits on redeem. `--name` carries the chosen part only; `-NNNN` spends 5 of the 20
- * characters INVITE_LABEL_RE allows, so the chosen part caps at 15.
- */
-export const INVITE_CHOSEN_NAME_MAX = 15;
-/** A chosen part may not already end in the assigned form, which would mint look-alikes. */
-export const INVITE_ASSIGNED_SUFFIX_RE = /-[0-9]{4}$/;
-
-/** Matches the only domain the registry may return for `chosen`: `<chosen>-NNNN.<ns>.viz`. */
+/** Match the four-digit assignment in the shared namespace. */
 export function assignedInviteDomainRe(chosen: string): RegExp {
   // Safe to interpolate: callers check INVITE_LABEL_RE first, so `chosen` is a-z, 0-9 and '-'.
   return new RegExp(`^${chosen}-[0-9]{4}\\.${INVITE_NAMESPACE}\\.viz$`);
-}
-
-/** The label of an assigned domain, e.g. `sophie-4821.z.viz` -> `sophie-4821`. */
-export function inviteLabelOf(domain: string): string {
-  return domain.slice(0, domain.length - `.${INVITE_NAMESPACE}.viz`.length);
 }
 
 export function inviteDomain(label: string): string {

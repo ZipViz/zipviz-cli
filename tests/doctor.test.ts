@@ -1,6 +1,6 @@
 import { createPrivateKey } from "node:crypto";
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import http from "node:http";
 import type net from "node:net";
@@ -183,6 +183,33 @@ describe("zipviz doctor: JSON shape and exit codes", () => {
 });
 
 describe("zipviz doctor: key store", () => {
+  it("keeps relay keys separate from identities and checks their metadata only", async () => {
+    const rig = doctorRig({});
+    await rig.h.cli("keygen", "--name", "alpha");
+    const file = path.join(keysDir(), "alpha.z.viz.x25519.0123456789abcdef.key");
+    writeFileSync(file, "not an identity", { mode: 0o600 });
+    const { code, body } = await rig.json("doctor");
+    expect(code).toBe(0);
+    expect(body.checks.key_store.keys.map(k => k.key_id)).toEqual(["alpha.z.viz"]);
+    chmodSync(file, 0o644);
+    expect((await rig.json("doctor")).body.checks.key_store.code).toBe("E_KEY_UNSAFE");
+    renameSync(file, path.join(rig.h.home, "outside"));
+    symlinkSync(path.join(rig.h.home, "outside"), file);
+    expect((await rig.h.cliJson("backup")).body.key_store_error).toMatchObject({ code: "E_KEY_UNSAFE", message: expect.stringContaining("symlink") });
+  });
+
+  it("fails on an unrecognized .key file without treating it as an identity", async () => {
+    const rig = doctorRig({});
+    await rig.h.cli("keygen");
+    await rig.h.cli("keygen", "--name", "alpha");
+    writeFileSync(path.join(keysDir(), "backup copy.key"), "placeholder", { mode: 0o600 });
+    const { code, body } = await rig.json("doctor");
+    expect(code).toBe(DOCTOR_FAILED_EXIT);
+    const store = body.checks.key_store;
+    expect(store).toMatchObject({ status: "failed", code: "E_KEY_UNSAFE", message: expect.stringContaining("unrecognized") });
+    expect(store.keys.map(k => k.key_id)).toEqual(["alpha.z.viz", "default"]);
+  });
+
   it("diagnoses a missing ~/.zipviz without creating it, and still runs the remote checks", async () => {
     const rig = doctorRig({});
     const { code, body } = await rig.json("doctor");

@@ -49,6 +49,7 @@ describe("zipviz backup: unsafe key entries", () => {
     expect(files.find((k) => k.key_id === "sophie.z.viz")).toMatchObject({ safe: true, error: null });
     expect(body.key_store_error).toMatchObject({ code: "E_KEY_UNSAFE", message: expect.stringMatching(/1 of 2/) });
     expect(out).toMatch(/NOT CHECKED SAFE/);
+    expect(out).toMatch(/ {2}1\. umask 077 .* # fix what is reported above first/);
     expect(out).toContain(`UNSAFE entry ${path.join(keysDir(), "default.key")}`);
     expect(out).not.toContain(`key file     ${path.join(keysDir(), "default.key")}`);
     expectChmodWithheld(body, out);
@@ -120,10 +121,11 @@ describe("zipviz backup: unsafe key entries", () => {
     expect(restore).not.toContain("*");
     expect(restore).not.toMatch(/withheld/);
     for (const id of ["default", "sophie.z.viz"]) {
-      const p = path.join(keysDir(), `${id}.key`);
+      const p = `"$HOME/.zipviz/keys/${id}.key"`;
       expect(restore).toContain(`[ -f ${p} ] && [ ! -L ${p} ] && chmod 600 ${p}`);
     }
-    expect(restore).toContain(`[ -d ${keysDir()} ] && [ ! -L ${keysDir()} ] && chmod 700 ${keysDir()}`);
+    const dir = '"$HOME/.zipviz/keys"';
+    expect(restore).toContain(`[ -d ${dir} ] && [ ! -L ${dir} ] && chmod 700 ${dir}`);
     // Every chmod in the guidance is guarded by a not-a-symlink test.
     for (const line of restore.split("\n").filter((l) => /chmod/.test(l))) expect(line).toMatch(/\[ ! -L /);
     expect(out).not.toContain("*.key");

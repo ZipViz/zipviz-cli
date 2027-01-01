@@ -67,7 +67,11 @@ export class Api {
     } catch {
       throw new CliError("E_NETWORK", `could not reach ${this.origin}`);
     }
-    const text = await readCapped(res, RESPONSE_MAX_BYTES).catch(() => "");
+    const text = await readCapped(res, RESPONSE_MAX_BYTES).catch(() => {
+      // An interrupted error body still leaves us with a meaningful HTTP status.
+      if (res.ok) throw new CliError("E_NETWORK", `could not finish reading the response from ${this.origin}`);
+      return "";
+    });
     if (text === null) throw new CliError("E_RESPONSE_TOO_LARGE", `the answer from ${this.origin} was too large`);
     let body: Record<string, unknown> | null = null;
     try {
@@ -126,7 +130,8 @@ export class Api {
   /** GET /v1/agent/:domain/card; null when the registry has no such agent. */
   async card(domain: string): Promise<Record<string, unknown> | null> {
     const res = await this.get(`/v1/agent/${encodeURIComponent(domain)}/card`);
-    if (res.status === 404) return null;
+    if (res.status === 404 && (res.body?.code === "E_AGENT_NOT_FOUND"
+      || (res.body?.code === undefined && res.body?.error === "Agent not found"))) return null;
     if (res.status !== 200 || !res.body) {
       throw new CliError("E_REGISTRY", `registry card lookup returned HTTP ${res.status}`, 1, res.status);
     }

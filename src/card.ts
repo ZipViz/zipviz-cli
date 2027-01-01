@@ -376,7 +376,7 @@ async function remoteKeys(
   url: string,
   host: string,
   deps: CardDeps,
-  cache: Map<string, Promise<{ keys: PublicJwk[]; source: string }>>,
+  cache: Map<string, Promise<PublicJwk[]>>,
   sameHost: boolean,
   isFallback: boolean,
 ): Promise<{ keys: PublicJwk[]; source: string }> {
@@ -393,17 +393,14 @@ async function remoteKeys(
       const parsed = parseCardJson(response.text);
       if (!parsed.ok) throw new FetchError("FETCH_FAILED", `JWKS is invalid: ${parsed.message}`, normalized);
       try {
-        return {
-          keys: parseJwks(parsed.card),
-          source: jkuSource(normalized, sameHost, isFallback),
-        };
+        return parseJwks(parsed.card);
       } catch (error) {
         throw new FetchError("FETCH_FAILED", `JWKS is invalid: ${error instanceof Error ? error.message : "invalid JSON"}`, normalized);
       }
     });
     cache.set(normalized, request);
   }
-  return request;
+  return { keys: await request, source: jkuSource(normalized, sameHost, isFallback) };
 }
 
 export async function checkCard({ parsed }: Context, deps: CardDeps): Promise<Result> {
@@ -469,7 +466,7 @@ export async function checkCard({ parsed }: Context, deps: CardDeps): Promise<Re
     explicitKeys = await readJwksFile(jwksPath, deps);
     explicitSource = "--jwks <file>";
   }
-  const cache = new Map<string, Promise<{ keys: PublicJwk[]; source: string }>>();
+  const cache = new Map<string, Promise<PublicJwk[]>>();
   const signatures: CheckedSignature[] = [];
   for (let index = 0; index < rawSignatures.length; index++) {
     const descriptor = descriptors[index] ?? { index, reason: "SIG_MALFORMED" as const };

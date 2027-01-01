@@ -14,7 +14,8 @@ export type OkpPrivateJwk = OkpPublicJwk & { d: string };
 export type EcPrivateJwk = EcPublicJwk & { d: string };
 export type PrivateJwk = OkpPrivateJwk | EcPrivateJwk;
 
-const PRIVATE_PARAMETERS = ["d", "p", "q", "dp", "dq", "qi", "oth"] as const;
+// `k` is the secret of a symmetric key.
+const PRIVATE_PARAMETERS = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"] as const;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&
@@ -87,10 +88,38 @@ export function parsePublicJwk(value: unknown): PublicJwk {
   return result;
 }
 
+/** Key type and coordinate size in bytes of the curves in RFC 7518, RFC 8037 and RFC 8812. */
+const CURVES: Record<string, { kty: string; size: number }> = {
+  "P-256": { kty: "EC", size: 32 }, "P-384": { kty: "EC", size: 48 }, "P-521": { kty: "EC", size: 66 }, secp256k1: { kty: "EC", size: 32 },
+  Ed25519: { kty: "OKP", size: 32 }, Ed448: { kty: "OKP", size: 57 }, X25519: { kty: "OKP", size: 32 }, X448: { kty: "OKP", size: 56 },
+};
+
+/** A well-formed public key of a type this CLI doesn't verify with, such as RSA. */
+function isOtherKeyType(value: unknown): boolean {
+  if (!isPlainObject(value) || typeof value.kty !== "string") return false;
+  if (PRIVATE_PARAMETERS.some((parameter) => Object.prototype.hasOwnProperty.call(value, parameter))) return false;
+  metadata(value);
+  const curve = typeof value.crv === "string" && Object.hasOwn(CURVES, value.crv) ? CURVES[value.crv] : undefined;
+  // A known curve belongs to one key type and has one size. Of an unknown curve only the encoding can be checked.
+  const encoded = (...names: string[]) => (curve === undefined || curve.kty === value.kty)
+    && names.every((name) => {
+      const bytes = decode(value[name]);
+      return curve === undefined || bytes.length === curve.size;
+    });
+  switch (value.kty) {
+    case "RSA": return decode(value.n).length >= 128 && decode(value.e).length > 0;
+    case "OKP": return typeof value.crv === "string" && !["", "Ed25519"].includes(value.crv) && encoded("x");
+    case "EC": return typeof value.crv === "string" && !["", "P-256"].includes(value.crv) && encoded("x", "y");
+    // A symmetric key has no public form; an empty type names nothing. Any other type is one we can't check.
+    default: return value.kty !== "oct" && value.kty !== "";
+  }
+}
+
+/** The keys this CLI can use. Other key types are left out (RFC 7517 section 5); a malformed or private key refuses the set. */
 export function parseJwks(value: unknown): PublicJwk[] {
   if (!isPlainObject(value) || !Array.isArray(value.keys)) throw new KeyError("JWKS_INVALID");
   if (value.keys.length > 32) throw new KeyError("JWKS_INVALID");
-  return value.keys.map((key) => parsePublicJwk(key));
+  return value.keys.filter((key) => !isOtherKeyType(key)).map((key) => parsePublicJwk(key));
 }
 
 export function jwkThumbprint(jwk: PublicJwk): string {
