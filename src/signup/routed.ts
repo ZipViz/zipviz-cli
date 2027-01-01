@@ -48,6 +48,7 @@ const NO_NAMES = "no names adopted on this computer (run: zipviz join --name <na
 export async function whoami(api: Api, keys: KeyStore, parsed: Parsed, deps: SignupDeps): Promise<Result> {
   if (parsed.positional.length !== 0) throw new CliError("E_USAGE", "usage: zipviz whoami", 2);
   const testMode = keyFileTestMode(deps.env);
+  if (parsed.flags.has("name") && !testMode) throw new CliError("E_USAGE", "whoami --name is for key files only", 2);
   const { recovery } = await keys.list(testMode);
   try {
     return await listNames(api, keys, parsed, deps, recovery);
@@ -62,6 +63,7 @@ async function listNames(api: Api, keys: KeyStore, parsed: Parsed, deps: SignupD
   const identities: Record<string, unknown>[] = [];
   const lines = [`registry ${api.origin}`];
   const skipped: unknown[] = [];
+  let finished: unknown;
   for (const n of names) {
     // The signer is the source of truth for a signer-held name's key.
     const publicKey = n.route === "signer" ? await signerPublicKey(n.domain, deps) : n.publicKey;
@@ -87,13 +89,14 @@ async function listNames(api: Api, keys: KeyStore, parsed: Parsed, deps: SignupD
       identities.push(...fileIds);
       lines.push(...files.lines.slice(1).map((l) => `${l}  [key file, test only]`));
       skipped.push(...files.data.skipped as unknown[]);
+      finished = files.data.finished;
     } catch (e) {
       if (!(e instanceof CliError && e.code === "E_NO_KEY")) throw e;
     }
   }
   if (!recovery && identities.length === 0) throw new CliError("E_NO_KEY", NO_NAMES);
   const exitCode = recovery || skipped.length ? commands.WHOAMI_PARTIAL_EXIT : 0;
-  return { data: { api: api.origin, identities, skipped }, lines, exitCode, notice: recovery };
+  return { data: { api: api.origin, identities, skipped, ...(finished ? { finished } : {}) }, lines, exitCode, notice: recovery };
 }
 
 export async function verify(api: Api, keys: KeyStore, parsed: Parsed, deps: SignupDeps): Promise<Result> {

@@ -25,6 +25,33 @@ All notable changes to this project are listed here.
   address within the original time limit.
 - `verify` reports a gateway 404 as `E_REGISTRY`. It reports `E_NOT_REGISTERED`
   only when the registry says the agent was not found.
+- `redeem` says when a name is taken or a key is already registered, and that the invite code was not
+  used. It also says that the code was not sent when there was no connection to the registry at all.
+- When the answer to `redeem` is lost, you can finish with `whoami --name <full name>`. Ask whoever gave
+  you the code for that name. If another key here already has a name from the same issuer, running
+  `redeem` again or plain `whoami` finishes it too. The key is saved under the name only if the registry
+  lists exactly that name with exactly your key. Names without an answer are noted in `~/.zipviz/<key id>.claims.json`,
+  without the invite code.
+- `redeem` no longer renames a key that has, or may have, a name at another registry. It stops with
+  `E_KEY_MAY_HAVE_NAME` before the invite code is sent, and says how to use a separate key. This
+  includes a `<name>.z.viz` key made by 0.1.0, as nothing shows that it never had a name.
+- `whoami --name <full name>` also saves a `<name>.z.viz` key made by 0.1.0 under its registered name.
+  The old entry stays.
+- `keygen --force` stops before it replaces a key that a registered name depends on, or may depend on
+  (`E_NAME_AT_RISK`). This includes any key made by 0.1.0. `--lose-name` replaces it all the same.
+- `doctor` and `backup` name a passphrase-encrypted key file, and say that this version cannot open it.
+  `whoami` does so when there is no other key. `keygen` makes no second key beside it under the same
+  name, unless it gets `--force`.
+- `whoami` lists every agent when the registry gives no clear answer for one of them. That one is
+  unknown, and the exit code is `3`. After "too many requests" it stops asking.
+- A full or read-only disk or folder is named as the cause (`E_WRITE_FAILED`) instead of
+  "unexpected error".
+- Closing the output early, as in `zipviz backup | head -3`, no longer prints a stack trace or stops the
+  command halfway.
+- The restore steps of `backup` move a damaged key file out of the way, and `doctor` points to them.
+- Messages for a missing key also say how to restore one from a backup.
+- `invite create` says what to do when you have too many open invites, and when a lost answer means that
+  the invite may exist.
 
 ### Changed
 

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeHarness, type Harness } from "./harness.js";
@@ -36,7 +36,7 @@ describe("an encrypted key file this CLI cannot open", () => {
     expect(body.key_files).toEqual([{ key_id: "default", path: file, safe: true, error: null, encrypted: true }]);
     expect(body.key_store_error).toBeNull();
     expect((body.backup_steps as string[]).join("\n")).toMatch(/not the passphrase/);
-    expect((body.restore_steps as string[]).at(-1)).toMatch(/This version cannot check an encrypted key$/);
+    expect((body.restore_steps as string[]).at(-2)).toMatch(/This version cannot check an encrypted key$/);
     expect((body.rules as string[]).join("\n")).toContain(".key.enc");
   });
 
@@ -109,5 +109,40 @@ describe("an encrypted key file this CLI cannot open", () => {
     const check = await keyStore();
     expect(check.code).toBe("DOCTOR_NO_KEYS");
     expect(check).not.toHaveProperty("encrypted_key_files");
+  });
+
+  const note = "Found 1 encrypted key file: default.key.enc. This version of zipviz cannot open it.";
+
+  it("whoami names it, and keygen makes no second key beside it without --force", async () => {
+    const file = await encryptedKey("default.key.enc");
+    const before = readFileSync(file);
+    expect((await h.cliJson("whoami")).body).toMatchObject({ error: { code: "E_NO_KEY", message: expect.stringContaining(note) } });
+    expect((await h.cliJson("keygen")).body).toMatchObject({ error: { code: "E_KEY_EXISTS", message: expect.stringContaining(note) } });
+    expect(readdirSync(keysDir())).toEqual(["default.key.enc"]);
+    expect((await h.cli("keygen", "--name", "leaf")).code).toBe(0);
+    expect((await h.cli("keygen", "--force")).code).toBe(0);
+    expect(readdirSync(keysDir()).sort()).toEqual(["default.key", "default.key.enc", "leaf.z.viz.key"]);
+    expect(readFileSync(file)).toEqual(before);
+  });
+
+  it("redeem keeps the key where it is when one appears under the assigned name meanwhile, and the printed steps work", async () => {
+    h = makeHarness();
+    await h.cli("keygen");
+    const assigned = path.join(keysDir(), "leaf-1000.z.viz.key");
+    const fetch = h.registry.fetch;
+    h.registry.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (String(input).endsWith("/redeem")) writeFileSync(`${assigned}.enc`, "placeholder", { mode: 0o600 });
+      return response;
+    };
+    const { body } = await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", "leaf");
+    const from = path.join(keysDir(), "default.key");
+    expect(body).toMatchObject({ error: { code: "E_KEY_NOT_RENAMED", hints: [
+      `an encrypted key file already has that name: ${assigned}.enc`,
+      `to use leaf-1000.z.viz, move that file to another folder and keep it, then rename ${from} to ${assigned}`,
+    ] } });
+    renameSync(`${assigned}.enc`, path.join(h.home, "kept-aside"));
+    renameSync(from, assigned);
+    expect((await h.cliJson("verify", "leaf-1000.z.viz")).body).toMatchObject({ signature_verified: true });
   });
 });

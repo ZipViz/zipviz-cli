@@ -115,7 +115,7 @@ describe("keeping key files during registration", () => {
 
   it("leaves no lock or temporary file after a failed lock write", async () => {
     failWrite.lock = true;
-    await expect(keys.generate("default", true)).rejects.toMatchObject({ code: "E_KEY_UNREADABLE" });
+    await expect(keys.generate("default", true)).rejects.toMatchObject({ code: "E_WRITE_FAILED" });
     expect(await readdir(keys.dir)).toEqual(["default.key"]);
   });
 

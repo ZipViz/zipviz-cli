@@ -29,6 +29,10 @@ type KeyFileEntry = {
   encrypted?: true;
 };
 
+/** Out of the way, never deleted or overwritten: a damaged file may still be the only trace of a key. */
+const moveAside = (quoted: string) =>
+  `mv -n -- ${quoted} ${quoted}.damaged-$(date +%s)    # only if zipviz doctor says this key is not valid; keep the moved file until the restored key works`;
+
 export async function backup({ keys, parsed }: Context): Promise<Result> {
   if (parsed.positional.length !== 0) throw usageError("usage: zipviz backup [--json]");
   const home = path.dirname(keys.dir);
@@ -110,11 +114,13 @@ export async function backup({ keys, parsed }: Context): Promise<Result> {
     ];
   const restoreSteps = [
     `zipviz whoami    # first: note which keys this machine already has`,
-    `decrypt the backup to ${archive}`,
-    `mkdir -p -m 700 ${destination} && tar -C ${destination} -xpkf ${archive} keys    # -k: never overwrite an existing key file`,
+    `umask 077 && gpg --output ${archive} --decrypt ${archive}.gpg    # for example: decrypt the backup to ${archive}`,
+    ...keyFiles.map((k) => moveAside(`"$HOME/.zipviz/keys/${path.basename(k.path)}"`)),
+    `mkdir -p -m 700 ${destination} && tar -C ${destination} -xpkf ${archive} keys    # -k: never overwrite an existing key file; tar may say "File exists" for those`,
     ...permissionSteps,
     `zipviz doctor && zipviz whoami    # the public key must still match the registry${encryptedFiles.length
       ? ". This version cannot check an encrypted key" : ""}`,
+    `once it matches, delete the plain ${archive}`,
   ];
   const rules = [
     `Copy all .key ${encryptedFiles.length ? "and .key.enc " : ""}files byte for byte. Do not convert or re-encode them.`,

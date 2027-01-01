@@ -33,12 +33,14 @@ export class Output {
     if (this.json) {
       const err: Record<string, unknown> = { code: error.code, message: error.message };
       if (error.httpStatus !== undefined) err.http_status = error.httpStatus;
+      if (error.hints !== undefined) err.hints = error.hints;
       this.stdout(`${JSON.stringify({ ok: false, command, error: err })}\n`);
     } else {
       const prefix = error.exitCode === 9 && error.code.startsWith("FETCH_")
         ? `error: ${error.code}: `
         : "";
       this.stderr(`zipviz: ${prefix}${escapeTerminal(error.message)}\n`);
+      for (const hint of error.hints ?? []) this.stderr(`  - ${escapeTerminal(hint)}\n`);
       if (usage && error.exitCode === 2) this.stderr(`\n${usage}\n`);
     }
     return error.exitCode;

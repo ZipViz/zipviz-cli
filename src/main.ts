@@ -4,7 +4,7 @@ import { Api, DEFAULT_API, parseApiOrigin, type FetchFn } from "./api.js";
 import { flagValue, GLOBAL_FLAGS, parseArgs, type FlagSpec } from "./args.js";
 import * as commands from "./commands.js";
 import { cardCommand, checkCard } from "./card.js";
-import { CliError } from "./errors.js";
+import { CliError, writeFailure } from "./errors.js";
 import { KeyStore } from "./keys.js";
 import { Output, type Result, type Writer } from "./output.js";
 import { createInterface } from "node:readline/promises";
@@ -56,9 +56,13 @@ export const USAGE = `zipviz ${VERSION} — local Ed25519 identity for the ZipVi
 
 usage:
   zipviz keygen [--name <label>] [--force]     create a local key; prints the public key only
+                                               --force replaces a key; if that would or may lose a
+                                               registered name, it stops unless you add --lose-name
   zipviz redeem <code> --name <chosen name>    redeem an invite and print the assigned domain
   zipviz verify <name>                         look up a .viz name (and prove your local key, if you hold it)
-  zipviz whoami                                local keys and their registry status
+  zipviz whoami [--name <full name>]           local keys and their registry status; with --name, save your
+                                               key under that name if the registry lists it with your key
+                                               (for a sign-up whose answer never came)
   zipviz doctor                                read-only health check: key store safety, registry
                                                reachability, invite availability, clock skew
                                                exit 0 nothing failed or unknown, apart from the
@@ -134,10 +138,10 @@ with zipviz join, or hand the name over from a key you still hold.`;
 type Command = { spec: FlagSpec; handler: (ctx: commands.Context, deps: Deps) => Promise<Result> };
 
 const COMMANDS: Record<string, Command> = {
-  keygen: { spec: { bool: ["force"], value: ["name"] }, handler: commands.keygen },
+  keygen: { spec: { bool: ["force", "lose-name"], value: ["name"] }, handler: commands.keygen },
   redeem: { spec: { value: ["name"] }, handler: commands.redeem },
   verify: { spec: {}, handler: commands.verify },
-  whoami: { spec: {}, handler: commands.whoami },
+  whoami: { spec: { value: ["name"] }, handler: commands.whoami },
   doctor: { spec: {}, handler: doctor },
   backup: { spec: {}, handler: backup },
   check: {
@@ -266,8 +270,7 @@ export async function run(argv: readonly string[], deps: Deps): Promise<number> 
       }
     }
     const apiFlag = flagValue(parsed, "api");
-    const api = new Api(apiFlag === undefined ? DEFAULT_API : parseApiOrigin(apiFlag), deps.fetch,
-      signerRoute ? { noRedirects: true } : {});
+    const api = new Api(apiFlag === undefined ? DEFAULT_API : parseApiOrigin(apiFlag), deps.fetch);
     const keys = new KeyStore(deps.zipvizHome);
     let result: Result;
     if (signerRoute && name === "whoami") result = await routed.whoami(api, keys, parsed, signup);
@@ -285,7 +288,7 @@ export async function run(argv: readonly string[], deps: Deps): Promise<number> 
     if (!json) result.lines = result.lines.map(escapeTerminal);
     return out.success(label, result);
   } catch (e) {
-    const err = e instanceof CliError ? e : new CliError("E_INTERNAL", "unexpected error");
+    const err = e instanceof CliError ? e : writeFailure(e) ?? new CliError("E_INTERNAL", "unexpected error");
     return out.failure(label, err, usage);
   }
 }

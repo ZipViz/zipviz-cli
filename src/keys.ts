@@ -2,15 +2,23 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sig
 import { closeSync, constants, linkSync, openSync, unlinkSync, writeFileSync, type BigIntStats } from "node:fs";
 import { link, lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import { CliError } from "./errors.js";
-import { isValidVizAgentDomain, VIZ_DOMAIN_LABEL_RE } from "./viz.js";
+import { DEFAULT_API } from "./api.js";
+import { CliError, writeFailure } from "./errors.js";
+import { escapeTerminal } from "./terminal.js";
+import { INVITE_LABEL_RE, inviteDomain, isValidVizAgentDomain, PUBLIC_KEY_HEX_RE, VIZ_DOMAIN_LABEL_RE } from "./viz.js";
 
 export const DEFAULT_KEY_ID = "default";
+const MAX_OPEN_CLAIMS = 8;
+
+export type ClaimsNote = { api: string; names: string[]; fresh: boolean };
 
 /** Key ids are a full .viz domain or `default`; the id is the file stem. */
 export function isValidKeyId(id: string): boolean {
   return id === DEFAULT_KEY_ID || isValidVizAgentDomain(id);
 }
+
+/** Where keygen keeps a key until it has a name: `default`, or <label>.z.viz for --name <label>. */
+export const waitsForName = (id: string) => id === DEFAULT_KEY_ID || id === inviteDomain(id.split(".")[0]!);
 
 // The DM service stores one file per X25519 key, including older keys for queued DMs.
 // It supports more than two labels before .viz and shortens domains over 200 bytes.
@@ -43,6 +51,9 @@ export function encryptedFilesNote(files: string[]): string {
   return `Found ${files.length} encrypted key file${one ? "" : "s"}: ${files.join(", ")}. This version of zipviz cannot open ${one ? "it" : "them"}. `
     + `Keep both the file${one ? " and its passphrase" : "s and their passphrases"}.`;
 }
+
+/** What to run when there is no key here. */
+export const NO_KEY_ADVICE = "run: zipviz keygen --name <label>; to restore one from a backup, follow the restore steps that zipviz backup prints";
 
 function unreadable(what: string, e: unknown): CliError {
   return new CliError("E_KEY_UNREADABLE", `cannot open ${what}: ${(e as NodeJS.ErrnoException).code ?? "unknown error"}`);
@@ -148,6 +159,16 @@ async function retire(file: string, expected: BigIntStats, contents: Buffer, con
   });
 }
 
+async function writeNew(file: string, content: string | Buffer): Promise<void> {
+  const handle = await open(file, "wx", 0o600);
+  try {
+    await handle.writeFile(content);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
 // Only a complete lock becomes visible at the shared name.
 function publishLock(lock: string, owner: string): void {
   const temp = `${lock}.${randomUUID()}`;
@@ -188,9 +209,18 @@ async function lockBusy(lock: string): Promise<CliError> {
 // Let pending file operations finish before releasing either lock and re-raising a signal.
 let writers = 0;
 let interrupted: NodeJS.Signals | undefined;
+let interruptNotice: string | null = null;
+/** What the person must know if a signal ends the command now. Null when there is nothing to say. */
+export function setInterruptNotice(text: string | null): void {
+  interruptNotice = text;
+}
 const signals = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const;
 function stop(signal: NodeJS.Signals): void {
   interrupted ??= signal;
+  if (interruptNotice === null) return;
+  // The terminal may be gone (SIGHUP); ending cleanly matters more.
+  try { process.stderr.write(`\n${interruptNotice.split("\n").map(escapeTerminal).join("\n")}\n`); } catch { /* nothing to tell it to */ }
+  interruptNotice = null;
 }
 
 export class KeyStore {
@@ -265,9 +295,64 @@ export class KeyStore {
     try {
       await lstat(this.pathFor(id));
       return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw unreadable(`key ${id}`, e); // "no key" would let a new one be made and used instead
+    }
+  }
+
+  /** The encrypted file kept under this id when there is no key this CLI can use, else null. */
+  async encryptedOnly(id: string): Promise<string | null> {
+    return !await this.exists(id) && await this.present(`${id}${ENCRYPTED_SUFFIX}`) ? `${id}${ENCRYPTED_SUFFIX}` : null;
+  }
+
+  /** A plain key under the same id would be in the way of the encrypted one. */
+  async refuseBesideEncrypted(id: string): Promise<void> {
+    const file = await this.encryptedOnly(id);
+    if (file) throw new CliError("E_KEY_EXISTS", `${encryptedFilesNote([file])} For a separate key, pass a different --name.`);
+  }
+
+  /** Whether no key is here under this id, including one that this CLI cannot open. */
+  async isFree(id: string): Promise<boolean> {
+    return !await this.exists(id) && !await this.present(`${id}${ENCRYPTED_SUFFIX}`) && !await this.present(`${id}.ref`);
+  }
+
+  /** Only a missing file means that there is none: any other failure must not read as "no key". */
+  private async present(name: string): Promise<boolean> {
+    try {
+      await lstat(path.join(this.dir, name));
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw unreadable(path.join(this.dir, name), e);
+    }
+  }
+
+  /** Such a note only says that a key was new. Without it, the key counts as one that may have a name. */
+  private async holdsNoName(id: string): Promise<boolean> {
+    try {
+      const note = JSON.parse((await readSafeFile(this.claimsPath(id))).toString("utf8")) as { names?: unknown } | null;
+      return Array.isArray(note?.names) && note.names.length === 0;
     } catch {
       return false;
     }
+  }
+
+  /** A new key's note, now or at its first claim, would replace the one of a key kept here in a form this CLI cannot open. */
+  private async refuseToReplaceNote(id: string, plain: boolean): Promise<void> {
+    const sealed = await this.present(`${id}${ENCRYPTED_SUFFIX}`);
+    if (!sealed && !await this.present(`${id}.ref`)) return;
+    try {
+      await lstat(this.claimsPath(id));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw unreadable(`key ${id}`, e);
+    }
+    if (id === DEFAULT_KEY_ID && await this.holdsNoName(id)) return;
+    // The plain key's own note goes with it.
+    if (plain && await this.claimsNote(id, (await this.load(id)).publicKey)) return;
+    throw new CliError("E_KEY_EXISTS", `${sealed ? encryptedFilesNote([`${id}${ENCRYPTED_SUFFIX}`])
+      : `The key ${id} is in the system store (${id}.ref), which this CLI version cannot open.`} For a separate key, pass a different --name.`);
   }
 
   /** Serialize writes across CLI processes, including the wait for a registration response. */
@@ -284,7 +369,7 @@ export class KeyStore {
         held = true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") throw await lockBusy(lock);
-        throw unreadable(lock, error);
+        throw writeFailure(error) ?? unreadable(lock, error);
       }
       return await action();
     } finally {
@@ -302,31 +387,29 @@ export class KeyStore {
     }
   }
 
-  async generate(id: string, force: boolean): Promise<{ path: string; publicKey: string }> {
+  /** `mayReplace` runs under the key's lock before a key that is here is replaced, and throws if it must stay. */
+  async generate(id: string, force: boolean, mayReplace?: () => Promise<void>): Promise<{ path: string; publicKey: string }> {
     const file = this.pathFor(id);
     await this.ensureDir();
-    return this.exclusive(id, () => this.generateLocked(file, force));
+    return this.exclusive(id, () => this.generateLocked(id, file, force, mayReplace));
   }
 
-  private async generateLocked(file: string, force: boolean): Promise<{ path: string; publicKey: string }> {
+  private async generateLocked(id: string, file: string, force: boolean, mayReplace?: () => Promise<void>): Promise<{ path: string; publicKey: string }> {
     const previous = await lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw unreadable(file, error);
     });
     if (previous && !force) throw new CliError("E_KEY_EXISTS", `a key already exists at ${file} (use --force to replace it)`);
     if (previous && !previous.isFile()) throw unsafe(`${file} is not a regular file`);
+    if (previous) await mayReplace?.();
+    if (!force) await this.refuseBesideEncrypted(id);
+    await this.refuseToReplaceNote(id, previous !== null);
     const contents = previous && await readSafeFile(file);
     const { privateKey } = generateKeyPairSync("ed25519");
     const pem = privateKey.export({ format: "pem", type: "pkcs8" });
     const tmp = `${file}.${randomUUID()}.tmp`;
-    const handle = await open(tmp, "wx", 0o600);
     try {
-      try {
-        await handle.writeFile(pem);
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
+      await writeNew(tmp, String(pem));
       const publish = () => link(tmp, file);
       if (previous && contents) await retire(file, previous, contents, publish);
       else await publish();
@@ -338,6 +421,7 @@ export class KeyStore {
       }
       throw e;
     }
+    await this.noteFresh(id, publicKeyHex(privateKey));
     return { path: file, publicKey: publicKeyHex(privateKey) };
   }
 
@@ -352,7 +436,29 @@ export class KeyStore {
 
   /** Keep the original until the assigned file opens as the key sent to the registry. */
   async adopt(from: string, to: string, publicKey: string): Promise<string> {
-    return this.exclusive(to, () => this.adoptLocked(from, to, publicKey));
+    return this.exclusive(to, async () => {
+      await this.refuseBesideEncrypted(to);
+      return this.adoptLocked(from, to, publicKey);
+    });
+  }
+
+  /** Save the key under another name too. The entry it has stays as it is, and nothing is overwritten. */
+  async copyTo(from: string, to: string, publicKey: string): Promise<string> {
+    return this.exclusive(to, async () => {
+      await this.refuseBesideEncrypted(to);
+      const contents = await readSafeFile(this.pathFor(from));
+      const dst = this.pathFor(to);
+      const tmp = `${dst}.${randomUUID()}.tmp`;
+      try {
+        await writeNew(tmp, contents);
+        // Only a copy that opens as the registered key gets the name.
+        if (publicKeyHex(await readPrivateKeyFile(tmp)) !== publicKey) throw new CliError("E_KEY_CONFLICT", "key changed while it was copied");
+        await link(tmp, dst);
+      } finally {
+        await unlink(tmp).catch(() => undefined);
+      }
+      return dst;
+    });
   }
 
   private async adoptLocked(from: string, to: string, publicKey: string): Promise<string> {
@@ -416,6 +522,85 @@ export class KeyStore {
     }
     if (st.size > KEY_FILE_MAX_BYTES) return unsafe(`${label} exceeds the 64 KiB limit`);
     return null;
+  }
+
+  /**
+   * What is known here about the claims made with this key, or null. `names` were asked for at `api`, and no answer came.
+   * `fresh`: made here by keygen, and never seen with a name. Kept beside keys/, so it is never taken for a key.
+   */
+  async claimsNote(id: string, publicKey: string): Promise<ClaimsNote | null> {
+    return (await this.readClaims(id, publicKey)).note;
+  }
+
+  /** The file of a note that may be about this key, but can't be read or trusted, else null. */
+  async damagedNote(id: string, publicKey: string): Promise<string | null> {
+    return (await this.readClaims(id, publicKey)).damaged ? this.claimsPath(id) : null;
+  }
+
+  private async readClaims(id: string, publicKey: string): Promise<{ note: ClaimsNote | null; damaged: boolean }> {
+    const none = new CliError("E_NO_KEY", "no claims");
+    try {
+      if (!(await this.checkDir())) return { note: null, damaged: false };
+      const text = (await readSafeFile(this.claimsPath(id), () => none, "claims")).toString("utf8");
+      const note = JSON.parse(text) as { public_key?: unknown; api?: unknown; names?: unknown; fresh?: unknown } | null;
+      // Another key's note says nothing about this one.
+      if (note?.public_key !== publicKey) return { note: null, damaged: !PUBLIC_KEY_HEX_RE.test(String(note?.public_key)) };
+      if (typeof note.api !== "string" || !Array.isArray(note.names)) return { note: null, damaged: true };
+      const names = note.names.filter((n): n is string => typeof n === "string" && (INVITE_LABEL_RE.test(n) || isValidVizAgentDomain(n)));
+      const fresh = note.fresh === true;
+      // A note is only written with a name in it, or for a fresh key.
+      return { note: { api: note.api, names: names.slice(-MAX_OPEN_CLAIMS), fresh }, damaged: names.length < note.names.length || (names.length === 0 && !fresh) };
+    } catch (e) {
+      return { note: null, damaged: e !== none };
+    }
+  }
+
+  /** Names asked for with this key at this registry whose answer never came. */
+  async openClaims(id: string, publicKey: string, api: string): Promise<string[]> {
+    const note = await this.claimsNote(id, publicKey);
+    // Another registry's note can not even lead to a lookup.
+    return note?.api === api ? note.names : [];
+  }
+
+  /** Replace the open claims in the note. The caller holds the key's lock. */
+  async noteClaims(id: string, publicKey: string, api: string, names: readonly string[]): Promise<void> {
+    await this.writeNote(id, publicKey, { api, names, fresh: (await this.claimsNote(id, publicKey))?.fresh ?? false });
+  }
+
+  /** A registry says that the key has a name, but not which, so it is not fresh. Open claims stay. The caller holds the key's lock. */
+  async notFresh(id: string, publicKey: string): Promise<void> {
+    const note = await this.claimsNote(id, publicKey);
+    if (note?.fresh) await this.writeNote(id, publicKey, { ...note, fresh: false });
+  }
+
+  /** Without this note the key just counts as one that may have a name, so a failure is not an error. */
+  private async noteFresh(id: string, publicKey: string): Promise<void> {
+    if (!waitsForName(id)) return;
+    await this.writeNote(id, publicKey, { api: DEFAULT_API, names: [], fresh: true }).catch(() => undefined);
+  }
+
+  private async writeNote(id: string, publicKey: string, { api, names, fresh }: { api: string; names: readonly string[]; fresh: boolean }): Promise<void> {
+    if (names.length === 0 && !fresh) return this.forgetClaims(id);
+    const note = { v: 1, public_key: publicKey, api, names: [...new Set(names)].slice(-MAX_OPEN_CLAIMS), ...(fresh ? { fresh } : {}) };
+    const file = this.claimsPath(id);
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    try {
+      await writeNew(tmp, `${JSON.stringify(note)}\n`);
+      await rename(tmp, file);
+    } catch (e) {
+      await unlink(tmp).catch(() => undefined);
+      throw e;
+    }
+  }
+
+  /** A note left behind costs one more lookup, so a failure here is not an error. */
+  async forgetClaims(id: string): Promise<void> {
+    await unlink(this.claimsPath(id)).catch(() => undefined);
+  }
+
+  private claimsPath(id: string): string {
+    if (!isValidKeyId(id)) throw new CliError("E_USAGE", `invalid key id: ${id}`, 2);
+    return path.join(path.dirname(this.dir), `${id}.claims.json`);
   }
 
   async list(showPublicKeys = false): Promise<{

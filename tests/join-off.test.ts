@@ -121,6 +121,7 @@ describe("switched on: key files are for testing only", () => {
     const who = await s.cliJson("whoami");
     expect(who.code).toBe(1);
     expect(who.body).toMatchObject({ ok: false, error: { code: "E_NO_KEY" } });
+    expect((await s.cliJson("whoami", "--name", "fixture.z.viz")).body).toMatchObject({ error: { code: "E_USAGE" } });
     s.env.ZIPVIZ_KEY_FILE_MODE = "test-only";
     const test = await s.cliJson("whoami");
     expect(test.code).toBe(0);

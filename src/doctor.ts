@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import type { Api, ProbeResponse } from "./api.js";
 import { usageError, CliError } from "./errors.js";
-import { encryptedFilesNote, type LocalKey } from "./keys.js";
+import { encryptedFilesNote, NO_KEY_ADVICE, type LocalKey } from "./keys.js";
 import type { Result } from "./output.js";
 import type { Context } from "./commands.js";
 
@@ -69,7 +69,7 @@ export async function keyStoreCheck(keys: Context["keys"]): Promise<DoctorCheck>
   const missing = (where: string): DoctorCheck => ({
     status: "failed",
     code: "DOCTOR_KEY_STORE_MISSING",
-    message: `${where} does not exist; no local identity yet (run: zipviz keygen --name <label>)`,
+    message: `${where} does not exist; no local identity yet (${NO_KEY_ADVICE})`,
     ...base,
     keys: [],
   });
@@ -111,7 +111,7 @@ export async function keyStoreCheck(keys: Context["keys"]): Promise<DoctorCheck>
     return {
       status: "failed",
       code: "DOCTOR_NO_KEYS",
-      message: `no ${relayKeys ? "signing " : ""}key files in ${keys.dir} (run: zipviz keygen --name <label>)`,
+      message: `no ${relayKeys ? "signing " : ""}key files in ${keys.dir} (${NO_KEY_ADVICE})`,
       ...base,
       keys: [],
     };
@@ -141,6 +141,8 @@ export async function keyStoreCheck(keys: Context["keys"]): Promise<DoctorCheck>
       status: "failed",
       code: firstError.code,
       message: `${bad} of ${entries.length} key file(s) failed safety checks`
+        + (entries.some((k) => (k.error as { code: string } | null)?.code === "E_KEY_INVALID")
+          ? ". A damaged key file can be replaced from your backup: zipviz backup prints the steps" : "")
         + (warning ? ` ${warning}` : "") + encryptedNote,
       ...base,
       keys: entries,

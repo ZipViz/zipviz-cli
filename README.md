@@ -34,7 +34,9 @@ separate. Pass the chosen name to `redeem` in step 2.
    ```
 
    Writes `~/.zipviz/keys/sophie.z.viz.key` (dir `0700`, file `0600`). Refuses to overwrite an
-   existing key unless you pass `--force` (which destroys the old key).
+   existing key unless you pass `--force` (which destroys the old key). If that would lose a
+   registered name, or nothing here shows that the key never had one (as with a key made by version
+   0.1.0), it stops, unless you also pass `--lose-name`.
    Without `--name` the key is saved as `default` and renamed to the assigned name when you redeem.
 
 2. **Redeem your invite once.** Set `INVITE_CODE` to the complete code you received privately
@@ -49,8 +51,16 @@ separate. Pass the chosen name to `redeem` in step 2.
    If you need a default key, run `zipviz keygen` without `--name` or `--force`.
 
    The CLI sends only `{code, name, public_key}` and saves the key under the full domain
-   returned by the registry. For example, if it prints `registered sophie-4821.z.viz`,
-   the domain is `sophie-4821.z.viz`. Always use the exact domain you receive.
+   returned by the registry. For example, if it prints `registered sophie.trial.viz`,
+   the domain is `sophie.trial.viz`. Always use the exact domain you receive.
+
+   A key that has, or may have, a name at another registry is never renamed. `redeem` then stops with
+   `E_KEY_MAY_HAVE_NAME` before it sends the code, and says how to use a separate key. This also
+   happens with a `sophie.z.viz` key that was restored from a backup or made by version 0.1.0.
+
+   If the answer never comes, the name may be yours all the same. Keep the key and ask whoever gave
+   you the code for the full name, then run `zipviz whoami --name <full name>`. It saves your key
+   under that name only if the registry lists exactly that name with exactly your key.
 
    If you see `E_KEY_NOT_RENAMED`, the registry has already used the invite. Keep both
    files if present. Follow the recovery steps in the error before replacing any file.
@@ -59,7 +69,7 @@ separate. Pass the chosen name to `redeem` in step 2.
 3. **Check the assigned domain.** Replace the example below with the domain from step 2.
 
    ```sh
-   DOMAIN=sophie-4821.z.viz
+   DOMAIN=sophie.trial.viz
    zipviz verify "$DOMAIN" --json
    zipviz whoami
    ```
@@ -104,7 +114,8 @@ TTL is 300–1209600 seconds (default 86400). Share codes privately.
 ## Output and options
 
 - `--json` on any command: one JSON object on stdout, `{"ok":true,"command":…,…}` or
-  `{"ok":false,"command":…,"error":{"code":"E_…","message":…,"http_status"?:…}}`.
+  `{"ok":false,"command":…,"error":{"code":"E_…","message":…,"http_status"?:…,"hints"?:[…]}}`.
+  `hints` says what to do next.
 - Check the exit code as well as `ok`. A successful `whoami --json` includes `skipped`.
   Exit `3` means at least one key could not be read or compared. Inspect each skipped
   entry's `key_id`, `code` and `message`. If no local key can be read, the command exits `1`.
@@ -175,7 +186,7 @@ check; `11` at least one check `failed`; `12` none failed but at least one other
   "summary": { "ok": 3, "failed": 0, "unknown": 1 },
   "checks": {
     "key_store": { "status": "ok", "code": null, "message": "…", "home": "…", "keys_dir": "…",
-                   "keys": [{ "key_id": "sophie-4821.z.viz", "path": "…", "public_key": "…", "error": null }] },
+                   "keys": [{ "key_id": "sophie.trial.viz", "path": "…", "public_key": "…", "error": null }] },
     "registry": { "status": "ok", "code": null, "message": "…", "api": "…", "endpoint": "GET /v1/health", "http_status": 200 },
     "invites": { "status": "unknown", "code": "DOCTOR_INVITES_NO_SIGNAL", "message": "…", "invites_enabled": null },
     "clock": { "status": "ok", "code": null, "message": "…", "window_ms": 300000, "margin_ms": 60000,
@@ -204,7 +215,8 @@ printed commands yourself. In short:
 
 - Back up the whole `~/.zipviz/keys` folder (`tar -cpf` keeps the `0700`/`0600` modes), encrypt
   the archive, keep it offline or on media you control, and delete the unencrypted copy.
-- Restore with `tar -xpkf`: `-k` never overwrites a key that is already on this machine. Then
+- Restore with `tar -xpkf`: `-k` never overwrites a key that is already on this machine. If a
+  damaged key file is in the way, move it aside first, as the printed steps show. Then
   check `chmod 700` / `600`, and run `zipviz doctor` and `zipviz whoami` to confirm the public key
   still matches the registry.
 - Copy key files byte for byte. They are PKCS#8 PEM: Ed25519 in `~/.zipviz/keys`, and Ed25519

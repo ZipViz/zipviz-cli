@@ -193,4 +193,24 @@ describe("zipviz backup", () => {
     h = makeHarness();
     expect((await h.cli("backup", "now")).code).toBe(2);
   });
+
+  it("the restore steps write the plain archive with mode 0600, and end by deleting it", async () => {
+    h = makeHarness();
+    await h.cli("keygen");
+    const { body } = await h.cliJson("backup");
+    const archive = path.join(h.home, "zipviz-keys-backup.tar");
+    const bin = path.join(h.home, "bin");
+    mkdirSync(bin);
+    // Stands in for gpg: --output <file> --decrypt <file>.
+    writeFileSync(path.join(bin, "gpg"), '#!/bin/sh\ncat "$4" > "$2"\n', { mode: 0o755 });
+    writeFileSync(`${archive}.gpg`, "made up");
+    const steps = body.restore_steps as string[];
+    const decrypt = steps.find((step) => step.includes("decrypt the backup"))!;
+    execFileSync("sh", ["-c", `umask 002; ${decrypt}`], {
+      cwd: h.home, env: { HOME: h.home, PATH: `${bin}:${process.env.PATH}` },
+    });
+    expect(readFileSync(archive, "utf8")).toBe("made up");
+    expect(lstatSync(archive).mode & 0o777).toBe(0o600);
+    expect(steps.at(-1)).toContain("delete the plain zipviz-keys-backup.tar");
+  });
 });

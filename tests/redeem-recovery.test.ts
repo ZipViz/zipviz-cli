@@ -41,8 +41,14 @@ describe("saving a key after the registry has used the invite", () => {
 
   it.each(["different key", "symlink"])("keeps the source and explains recovery for a %s", async (kind) => {
     const original = await keys.load("default");
-    if (kind === "symlink") await symlink(original.path, keys.pathFor(domain));
-    else await keys.generate(domain, false);
+    // One that is there already stops the claim before the code is sent, so this comes while the registry answers.
+    const fetch = h.registry.fetch;
+    h.registry.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (kind === "symlink") await symlink(original.path, keys.pathFor(domain));
+      else await keys.generate(domain, false);
+      return response;
+    };
     const result = await redeem();
     expect(result.code).toBe(1);
     expect(result.body).toMatchObject({ error: { code: "E_KEY_NOT_RENAMED" } });
