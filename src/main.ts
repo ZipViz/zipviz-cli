@@ -1,10 +1,10 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { Api, DEFAULT_API, parseApiOrigin, type FetchFn } from "./api.js";
-import { flagValue, parseArgs, type FlagSpec } from "./args.js";
+import { flagValue, GLOBAL_FLAGS, parseArgs, type FlagSpec } from "./args.js";
 import * as commands from "./commands.js";
 import { cardCommand, checkCard } from "./card.js";
-import { CliError } from "./errors.js";
+import { CliError, writeFailure } from "./errors.js";
 import { KeyStore } from "./keys.js";
 import { Output, type Result, type Writer } from "./output.js";
 import { createInterface } from "node:readline/promises";
@@ -15,7 +15,6 @@ import { linkCommand } from "./link/index.js";
 import { doctor } from "./doctor.js";
 import { backup } from "./backup.js";
 import type { NetDeps } from "./net/fetch.js";
-import { INVITE_NAMESPACE } from "./viz.js";
 import { VERSION } from "./version.js";
 import { join } from "./signup/join.js";
 import type { LocalSigner } from "./signup/local-signer.js";
@@ -57,9 +56,13 @@ export const USAGE = `zipviz ${VERSION} — local Ed25519 identity for the ZipVi
 
 usage:
   zipviz keygen [--name <label>] [--force]     create a local key; prints the public key only
-  zipviz redeem <code> --name <chosen name>    claim <chosen name>-NNNN.${INVITE_NAMESPACE}.viz (ZipViz assigns the 4 digits)
+                                               --force replaces a key; if that would or may lose a
+                                               registered name, it stops unless you add --lose-name
+  zipviz redeem <code> --name <chosen name>    redeem an invite and print the assigned domain
   zipviz verify <name>                         look up a .viz name (and prove your local key, if you hold it)
-  zipviz whoami                                local keys and their registry status
+  zipviz whoami [--name <full name>]           local keys and their registry status; with --name, save your
+                                               key under that name if the registry lists it with your key
+                                               (for a sign-up whose answer never came)
   zipviz doctor                                read-only health check: key store safety, registry
                                                reachability, invite availability, clock skew
                                                exit 0 nothing failed or unknown, apart from the
@@ -135,10 +138,10 @@ with zipviz join, or hand the name over from a key you still hold.`;
 type Command = { spec: FlagSpec; handler: (ctx: commands.Context, deps: Deps) => Promise<Result> };
 
 const COMMANDS: Record<string, Command> = {
-  keygen: { spec: { bool: ["force"], value: ["name"] }, handler: commands.keygen },
+  keygen: { spec: { bool: ["force", "lose-name"], value: ["name"] }, handler: commands.keygen },
   redeem: { spec: { value: ["name"] }, handler: commands.redeem },
   verify: { spec: {}, handler: commands.verify },
-  whoami: { spec: {}, handler: commands.whoami },
+  whoami: { spec: { value: ["name"] }, handler: commands.whoami },
   doctor: { spec: {}, handler: doctor },
   backup: { spec: {}, handler: backup },
   check: {
@@ -159,6 +162,22 @@ const COMMANDS: Record<string, Command> = {
 
 /** Only with the local signer route on. */
 const JOIN_SPEC: FlagSpec = { bool: ["accept-store-warning"], value: ["name", "email", "runtime", "introduced-by"] };
+
+// Skip option values during command discovery, even when they look like flags.
+const VALUE_OPTIONS = new Set([
+  ...GLOBAL_FLAGS.value,
+  ...[...Object.values(COMMANDS).map((command) => command.spec), JOIN_SPEC]
+    .flatMap((spec) => [...(spec.value ?? []), ...(spec.repeat ?? [])]),
+].map((name) => `--${name}`));
+
+function optionAndCommandIndexes(argv: readonly string[]): number[] {
+  const indexes: number[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    indexes.push(i);
+    if (VALUE_OPTIONS.has(argv[i]!)) i++;
+  }
+  return indexes;
+}
 
 export function defaultDeps(): Deps {
   return {
@@ -194,18 +213,20 @@ export async function run(argv: readonly string[], deps: Deps): Promise<number> 
     env, platform: deps.platform ?? process.platform, zipvizHome: deps.zipvizHome, signer: deps.signer,
     storeRunner: deps.storeRunner, storeAvailable: deps.storeAvailable, uuid: deps.uuid, now: deps.now, confirmStoreWarning,
   };
-  const nameIndex = argv.findIndex((a, i) => !a.startsWith("-") && argv[i - 1] !== "--api");
+  const indexes = optionAndCommandIndexes(argv);
+  const has = (flag: string) => indexes.some((i) => argv[i] === flag);
+  const nameIndex = indexes.find((i) => !argv[i]!.startsWith("-")) ?? -1;
   const name = nameIndex === -1 ? undefined : argv[nameIndex];
   let label = name ?? "zipviz";
   try {
-    if (argv.includes("--version")) {
+    if (has("--version")) {
       return out.success("version", { data: { version: VERSION }, lines: [VERSION] });
     }
     const command: Command | undefined = name === undefined ? undefined
       : signerRoute && name === "join" ? { spec: JOIN_SPEC, handler: (ctx) => join(ctx.api, ctx.parsed, signup) }
         : COMMANDS[name];
     if (!command) {
-      if (name === undefined && (argv.includes("--help") || argv.includes("-h"))) {
+      if (name === undefined && (has("--help") || has("-h"))) {
         return out.success("help", { data: { usage }, lines: [usage] });
       }
       throw new CliError("E_USAGE", name ? `unknown command: ${name}` : "missing command", 2);
@@ -249,8 +270,7 @@ export async function run(argv: readonly string[], deps: Deps): Promise<number> 
       }
     }
     const apiFlag = flagValue(parsed, "api");
-    const api = new Api(apiFlag === undefined ? DEFAULT_API : parseApiOrigin(apiFlag), deps.fetch,
-      signerRoute ? { noRedirects: true } : {});
+    const api = new Api(apiFlag === undefined ? DEFAULT_API : parseApiOrigin(apiFlag), deps.fetch);
     const keys = new KeyStore(deps.zipvizHome);
     let result: Result;
     if (signerRoute && name === "whoami") result = await routed.whoami(api, keys, parsed, signup);
@@ -268,7 +288,7 @@ export async function run(argv: readonly string[], deps: Deps): Promise<number> 
     if (!json) result.lines = result.lines.map(escapeTerminal);
     return out.success(label, result);
   } catch (e) {
-    const err = e instanceof CliError ? e : new CliError("E_INTERNAL", "unexpected error");
+    const err = e instanceof CliError ? e : writeFailure(e) ?? new CliError("E_INTERNAL", "unexpected error");
     return out.failure(label, err, usage);
   }
 }

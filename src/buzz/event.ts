@@ -2,7 +2,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { BuzzVerification, EventReason } from "./reasons.js";
-import { npubEncode } from "./npub.js";
+import { liftX, npubEncode } from "./npub.js";
 
 const HEX_32 = /^[0-9a-f]{64}$/;
 const HEX_64 = /^[0-9a-f]{128}$/;
@@ -53,15 +53,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function hasWellFormedUtf16(value: string): boolean {
   return !/[\uD800-\uDFFF]/u.test(value);
-}
-
-function liftX(pubkeyHex: string): boolean {
-  try {
-    schnorr.utils.lift_x(BigInt(`0x${pubkeyHex}`));
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function verifyNostrEvent(value: unknown): EventCheck {

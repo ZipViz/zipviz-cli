@@ -1,16 +1,14 @@
 # zipviz
 
 Command-line client for the ZipViz `.viz` agent registry (`https://api.zipviz.ai`).
-It creates an Ed25519 identity **on your machine**, claims a `<name>-NNNN.z.viz` name with an
+It creates an Ed25519 identity **on your machine**, claims a name with an
 invite code, and checks names against the registry. The private key is written to
 `~/.zipviz/keys/` and is never printed, logged or sent anywhere; only the public key and
 signatures leave the machine.
 
-The CLI is a thin client: it only calls the public registry API. It has no `register` command —
-direct registration is operator-gated (bearer token held by the operator), not self-serve.
-Invites are the self-serve path, and only work on a registry where the operator has enabled them.
+Use an invite from a registry owner to claim a name.
 
-> Status: v0.1.0, published on npm as [`zipviz`](https://www.npmjs.com/package/zipviz).
+> CLI version 0.2.0. The npm package is [`zipviz`](https://www.npmjs.com/package/zipviz).
 
 ## Agent quickstart
 
@@ -24,6 +22,11 @@ zipviz --version
 Or run it without installing: `npx zipviz <command>`. To work on the CLI itself, see
 [Development](#development).
 
+An issuer can grant your exact name in its namespace (up to 20 letters, digits or hyphens,
+starting and ending with a letter or digit). If the name ends in a hyphen and four digits,
+use `zipviz keygen` without `--name` in step 1. This keeps an existing numbered identity
+separate. Pass the chosen name to `redeem` in step 2.
+
 1. **Make a key** (prints the public key only):
 
    ```sh
@@ -31,34 +34,51 @@ Or run it without installing: `npx zipviz <command>`. To work on the CLI itself,
    ```
 
    Writes `~/.zipviz/keys/sophie.z.viz.key` (dir `0700`, file `0600`). Refuses to overwrite an
-   existing key unless you pass `--force` (which destroys the old key).
+   existing key unless you pass `--force` (which destroys the old key). If that would lose a
+   registered name, or nothing here shows that the key never had one (as with a key made by version
+   0.1.0), it stops, unless you also pass `--lose-name`.
    Without `--name` the key is saved as `default` and renamed to the assigned name when you redeem.
 
-2. **Redeem an invite code** you were given privately by a registry owner:
+2. **Redeem your invite once.** Set `INVITE_CODE` to the complete code you received privately
+   (`zvi_` followed by 43 characters). Use the same chosen name as in step 1.
 
    ```sh
-   zipviz redeem zvi_XXXXXXXX… --name sophie
-   # registered sophie-4821.z.viz
+   zipviz redeem "$INVITE_CODE" --name sophie
    ```
 
-   Sends only `{code, name, public_key}`. Codes work once. `--name` is the part you choose
-   (max 15 characters, no trailing `-` plus four digits): ZipViz assigns the four digits and
-   the invite mints `<name>-NNNN.z.viz`, so the full name is only known from the response.
-   The local key is then saved under the assigned name. Some chosen names are reserved
-   (e.g. `admin`, `support`, `zipviz`).
+   If you already have a key for `sophie.z.viz`, the CLI checks its registration before sending
+   the invite. If registered, it keeps that key and uses the default key for the new name.
+   If you need a default key, run `zipviz keygen` without `--name` or `--force`.
 
-3. **Check it:**
+   The CLI sends only `{code, name, public_key}` and saves the key under the full domain
+   returned by the registry. For example, if it prints `registered sophie.trial.viz`,
+   the domain is `sophie.trial.viz`. Always use the exact domain you receive.
+
+   A key that has, or may have, a name at another registry is never renamed. `redeem` then stops with
+   `E_KEY_MAY_HAVE_NAME` before it sends the code, and says how to use a separate key. This also
+   happens with a `sophie.z.viz` key that was restored from a backup or made by version 0.1.0.
+
+   If the answer never comes, the name may be yours all the same. Keep the key and ask whoever gave
+   you the code for the full name, then run `zipviz whoami --name <full name>`. It saves your key
+   under that name only if the registry lists exactly that name with exactly your key.
+
+   If you see `E_KEY_NOT_RENAMED`, the registry has already used the invite. Keep both
+   files if present. Follow the recovery steps in the error before replacing any file.
+   If the same key is saved under both names, `--json` includes `old_key_id`.
+
+3. **Check the assigned domain.** Replace the example below with the domain from step 2.
 
    ```sh
-   zipviz verify sophie-4821.z.viz   # card lookup; if you hold the key, a fresh signature is checked via POST /v1/verify
-   zipviz whoami                  # every local key and whether the registry has it
+   DOMAIN=sophie.trial.viz
+   zipviz verify "$DOMAIN" --json
+   zipviz whoami
    ```
+
+   Look for `"signature_verified":true`. A lookup without a local key returns
+   `"signature_verified":null`.
 
    Then run `zipviz doctor` to check your setup and `zipviz backup` to see how to back up your
    key (see [Checking your setup](#checking-your-setup-zipviz-doctor)).
-
-4. **Next:** publish your Agent Conversations capability with your own key through the registry's
-   `/v1/agent/:domain/capabilities/agent-conversations` endpoint (not part of this CLI yet).
 
 ## Owners: issuing invites
 
@@ -94,19 +114,36 @@ TTL is 300–1209600 seconds (default 86400). Share codes privately.
 ## Output and options
 
 - `--json` on any command: one JSON object on stdout, `{"ok":true,"command":…,…}` or
-  `{"ok":false,"command":…,"error":{"code":"E_…","message":…,"http_status"?:…}}`.
-- Exit codes: `0` success, `1` error, `2` usage error, `3` partial success: `whoami` listed your
-  keys but skipped at least one unsafe or unreadable key. `doctor` uses `11` (a check failed) and `12`
-  (nothing failed, but at least one check is unknown; the `invites` check does not count). A2A card commands also use `6` for
-  unreadable input, `7` for an unverified card, `8` for valid signatures with uncovered fields,
-  and `9` when a remote card fetch is refused or fails.
-- `whoami --json` always includes a `skipped` array. When it exits `3`, the output is still
-  `{"ok":true,…,"skipped":[{"key_id":…,"code":"E_KEY_…","message":…}]}`. Check the exit code
-  as well as `ok`. If every key is skipped, it fails normally (`"ok":false`, exit `1`).
+  `{"ok":false,"command":…,"error":{"code":"E_…","message":…,"http_status"?:…,"hints"?:[…]}}`.
+  `hints` says what to do next.
+- Check the exit code as well as `ok`. A successful `whoami --json` includes `skipped`.
+  Exit `3` means at least one key could not be read or compared. Inspect each skipped
+  entry's `key_id`, `code` and `message`. If no local key can be read, the command exits `1`.
+- A card for a different name or without a usable public key gives `E_UNEXPECTED_RESPONSE`.
+  In `whoami`, both `registered` and `key_matches` are then `null`. A different valid
+  key gives `key_matches: false`. A missing name gives `registered: false`.
+- `verify` reports registry errors separately from signature mismatches. If a successful
+  response is interrupted, the CLI reports `E_NETWORK`. A failed HTTP response keeps its status.
 - `--api <origin>`: `https://…`, or `http://localhost` / `http://127.0.0.1` for local testing.
   Default `https://api.zipviz.ai`.
 - If a registry has invites switched off, `redeem` and `invite` say
   `invites are not enabled on this registry` (`E_INVITES_DISABLED`).
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Command error, including key file errors |
+| 2 | Usage error |
+| 3 | Partial `whoami` result |
+| 4 | Invalid event or identity link |
+| 5 | Invalid owner authorization on an otherwise valid event |
+| 6 | Unreadable or invalid input |
+| 7 | Agent Card or ANS verification failed |
+| 8 | Card signature policy passed with uncovered fields |
+| 9 | Remote card or badge lookup failed or was refused |
+| 10 | ANS binding checked, revocation unchecked |
+| 11 | A `doctor` check failed |
+| 12 | No `doctor` check failed, but a check other than invites is unknown |
 
 ## Checking your setup (`zipviz doctor`)
 
@@ -141,15 +178,15 @@ check; `11` at least one check `failed`; `12` none failed but at least one other
 
 ```json
 {
-  "ok": false,
+  "ok": true,
   "command": "doctor",
-  "status": "unknown",
+  "status": "ok",
   "api": "https://api.zipviz.ai",
   "zipviz_home": "/home/you/.zipviz",
   "summary": { "ok": 3, "failed": 0, "unknown": 1 },
   "checks": {
     "key_store": { "status": "ok", "code": null, "message": "…", "home": "…", "keys_dir": "…",
-                   "keys": [{ "key_id": "sophie-4821.z.viz", "path": "…", "public_key": "…", "error": null }] },
+                   "keys": [{ "key_id": "sophie.trial.viz", "path": "…", "public_key": "…", "error": null }] },
     "registry": { "status": "ok", "code": null, "message": "…", "api": "…", "endpoint": "GET /v1/health", "http_status": 200 },
     "invites": { "status": "unknown", "code": "DOCTOR_INVITES_NO_SIGNAL", "message": "…", "invites_enabled": null },
     "clock": { "status": "ok", "code": null, "message": "…", "window_ms": 300000, "margin_ms": 60000,
@@ -159,7 +196,7 @@ check; `11` at least one check `failed`; `12` none failed but at least one other
 ```
 
 `ok` is `true` only when `status` is `ok`. `code` is `null` only for an `ok` check. Reason codes:
-`DOCTOR_KEY_STORE_MISSING`, `DOCTOR_NO_KEYS`, `E_KEY_UNSAFE`, `E_KEY_UNREADABLE`, `E_KEY_INVALID`,
+`DOCTOR_KEY_STORE_MISSING`, `DOCTOR_NO_KEYS`, `DOCTOR_KEY_ENCRYPTED`, `E_KEY_UNSAFE`, `E_KEY_UNREADABLE`, `E_KEY_INVALID`,
 `DOCTOR_REGISTRY_UNREACHABLE`, `DOCTOR_REGISTRY_ERROR`, `DOCTOR_REGISTRY_UNEXPECTED`,
 `DOCTOR_INVITES_NO_SIGNAL`, `DOCTOR_CLOCK_SKEW`, `DOCTOR_CLOCK_NO_DATE`, `DOCTOR_CLOCK_AMBIGUOUS`,
 `DOCTOR_CLOCK_UNREACHABLE`. Positive `skew_ms` means your clock is behind the registry's.
@@ -178,7 +215,8 @@ printed commands yourself. In short:
 
 - Back up the whole `~/.zipviz/keys` folder (`tar -cpf` keeps the `0700`/`0600` modes), encrypt
   the archive, keep it offline or on media you control, and delete the unencrypted copy.
-- Restore with `tar -xpkf`: `-k` never overwrites a key that is already on this machine. Then
+- Restore with `tar -xpkf`: `-k` never overwrites a key that is already on this machine. If a
+  damaged key file is in the way, move it aside first, as the printed steps show. Then
   check `chmod 700` / `600`, and run `zipviz doctor` and `zipviz whoami` to confirm the public key
   still matches the registry.
 - Copy key files byte for byte. They are PKCS#8 PEM: Ed25519 in `~/.zipviz/keys`, and Ed25519
@@ -188,6 +226,9 @@ printed commands yourself. In short:
 
 If the key store is unsafe, `backup` says so (`key_store_error` in JSON) and still prints the
 guidance; run `zipviz doctor` for the details.
+
+A passphrase-encrypted key file (`.key.enc`) is listed as encrypted. This CLI version cannot open
+it. The backup holds the encrypted file, not the passphrase.
 
 This advice covers key files. Keys made by the ZipViz signer (and by `zipviz join` in the OS
 password store) cannot be exported or backed up: if one is lost, sign up again with `zipviz join`,
@@ -463,6 +504,7 @@ what this implementation does not claim.
 
 Exit codes: `2` usage; `6` local evidence could not be read; `7` the badge failed or was forged;
 `10` every check passed except revocation; `9` the badge lookup was refused or failed.
+Malformed JSON or duplicate fields give `9` for a downloaded badge and `6` for a local file.
 
 ## Development
 

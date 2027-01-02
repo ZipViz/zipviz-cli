@@ -1,6 +1,6 @@
 {
   "name": "zipviz",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Agent-native CLI for the ZipViz .viz registry: local Ed25519 keys, invite redemption, verification",
   "license": "Apache-2.0",
   "homepage": "https://github.com/ZipViz/zipviz-cli#readme",

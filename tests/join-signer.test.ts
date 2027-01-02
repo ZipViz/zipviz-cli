@@ -257,6 +257,21 @@ describe("join status and adopt", () => {
     expect(h.signer!.calls).toContain(`sign:${domain}`);
   });
 
+  it("keeps an unknown registry key separate from a signer mismatch", async () => {
+    h = makeSignupHarness();
+    const start = await h.cliJson(...JOIN_ARGS);
+    const id = String(start.body.signup_id);
+    const domain = h.registry.approve(id);
+    expect((await h.cliJson("join", "adopt", id)).code).toBe(0);
+    h.registry.extraRoute = () => Response.json({ name: domain });
+    const who = await h.cliJson("whoami");
+    expect(who.code).toBe(3);
+    expect(who.body).toMatchObject({
+      identities: [{ domain, registered: null, key_matches: null }],
+      skipped: [{ key_id: domain, code: "E_UNEXPECTED_RESPONSE" }],
+    });
+  });
+
   it("store: adopt records the name, then whoami and verify use the store entry", async () => {
     h = makeSignupHarness({ signer: null });
     const start = await h.cliJson(...STORE_JOIN_ARGS);

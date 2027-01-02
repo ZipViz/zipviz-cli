@@ -51,23 +51,47 @@ export function parseApiOrigin(value: string): string {
   return url.origin;
 }
 
+/** The registry was never connected to, so it has seen nothing of the request. */
+export class NotConnectedError extends CliError {}
+
+/** The registry, or the connection to it, kept silent until the time was up. */
+class NoAnswerError extends CliError {}
+
+function timedOut(e: unknown): boolean {
+  const { name, cause } = (e ?? {}) as { name?: unknown; cause?: unknown };
+  return name === "TimeoutError" || (cause as { code?: unknown } | null | undefined)?.code === "UND_ERR_CONNECT_TIMEOUT";
+}
+
+/**
+ * Whether every attempt failed at the name lookup or at the connection itself. A request is only written once there is
+ * a connection, so nothing was sent. Any other error, or one without these details, can come after that.
+ */
+function neverConnected(e: unknown): boolean {
+  const cause = (e as { cause?: unknown } | null)?.cause;
+  const attempts: unknown[] = cause instanceof AggregateError ? cause.errors : [cause];
+  return attempts.length > 0 && attempts.every((a) => ["getaddrinfo", "connect"].includes(String((a as { syscall?: unknown } | null | undefined)?.syscall)));
+}
+
 export class Api {
-  /** `noRedirects`: every request refuses a redirect (the local signer route sets it). */
-  constructor(readonly origin: string, private readonly fetchFn: FetchFn, private readonly opts: { noRedirects?: boolean } = {}) {}
+  constructor(readonly origin: string, private readonly fetchFn: FetchFn) {}
 
   private async request(path: string, init: RequestInit): Promise<JsonResponse> {
     let res: Response;
     try {
       res = await this.fetchFn(`${this.origin}${path}`, {
         ...init,
-        ...(this.opts.noRedirects ? { redirect: "error" as const } : {}),
+        redirect: "error",
         headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}) },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-    } catch {
-      throw new CliError("E_NETWORK", `could not reach ${this.origin}`);
+    } catch (e) {
+      throw new (neverConnected(e) ? NotConnectedError : timedOut(e) ? NoAnswerError : CliError)("E_NETWORK", `could not reach ${this.origin}`);
     }
-    const text = await readCapped(res, RESPONSE_MAX_BYTES).catch(() => "");
+    const text = await readCapped(res, RESPONSE_MAX_BYTES).catch((e: unknown) => {
+      // An interrupted error body still leaves us with a meaningful HTTP status.
+      if (res.ok) throw new (timedOut(e) ? NoAnswerError : CliError)("E_NETWORK", `could not finish reading the response from ${this.origin}`);
+      return "";
+    });
     if (text === null) throw new CliError("E_RESPONSE_TOO_LARGE", `the answer from ${this.origin} was too large`);
     let body: Record<string, unknown> | null = null;
     try {
@@ -87,9 +111,9 @@ export class Api {
     return this.request(path, { method: "POST", body: JSON.stringify(payload) });
   }
 
-  /** POST exact bytes (a signed sign-up request); never follows a redirect. */
+  /** POST exact bytes (a signed sign-up request). */
   postRaw(path: string, bytes: string): Promise<JsonResponse> {
-    return this.request(path, { method: "POST", body: bytes, redirect: "error" });
+    return this.request(path, { method: "POST", body: bytes });
   }
 
   /**
@@ -126,11 +150,36 @@ export class Api {
   /** GET /v1/agent/:domain/card; null when the registry has no such agent. */
   async card(domain: string): Promise<Record<string, unknown> | null> {
     const res = await this.get(`/v1/agent/${encodeURIComponent(domain)}/card`);
-    if (res.status === 404) return null;
+    if (res.status === 404 && (res.body?.code === "E_AGENT_NOT_FOUND"
+      || (res.body?.code === undefined && res.body?.error === "Agent not found"))) return null;
     if (res.status !== 200 || !res.body) {
-      throw new CliError("E_REGISTRY", `registry card lookup returned HTTP ${res.status}`, 1, res.status);
+      throw lookupFailed("registry card lookup", res.status);
     }
     return res.body;
+  }
+
+  /**
+   * The same registry for a run over many agents: once it says "too many requests", or keeps silent about two agents in
+   * a row, later card lookups fail without asking. Each silent one takes 15 seconds.
+   */
+  untilLimited(): Api {
+    const api = new Api(this.origin, this.fetchFn);
+    let stopped: CliError | undefined;
+    const silent = new Set<string>();
+    api.card = async (domain) => {
+      if (stopped) throw stopped;
+      try {
+        const card = await this.card(domain);
+        silent.clear();
+        return card;
+      } catch (e) {
+        if (e instanceof NoAnswerError) silent.add(domain);
+        else silent.clear();
+        if (e instanceof CliError && (e.code === "E_RATE_LIMITED" || silent.size > 1)) stopped = e;
+        throw e;
+      }
+    };
+    return api;
   }
 }
 
@@ -146,9 +195,16 @@ export function disabledError(): CliError {
   return new CliError("E_INVITES_DISABLED", INVITES_DISABLED);
 }
 
+const TRY_LATER = "too many attempts; try again later";
+
+/** A lookup that got no usable answer. */
+const lookupFailed = (what: string, status: number) => status === 429
+  ? new CliError("E_RATE_LIMITED", TRY_LATER, 1, status)
+  : new CliError("E_REGISTRY", `${what} returned HTTP ${status}`, 1, status);
+
 /** Turn a registry error body into a CliError with the registry's own code. */
 export function registryError(res: JsonResponse, messages: Record<string, string> = {}): CliError {
   const code = typeof res.body?.code === "string" ? res.body.code : "E_REGISTRY";
   const fallback = typeof res.body?.error === "string" ? res.body.error : `registry returned HTTP ${res.status}`;
-  return new CliError(code, messages[code] ?? fallback, 1, res.status);
+  return new CliError(code, messages[code] ?? (code === "E_RATE_LIMITED" ? TRY_LATER : fallback), 1, res.status);
 }

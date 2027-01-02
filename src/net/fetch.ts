@@ -180,10 +180,10 @@ function publicAddressCheck(address: string, policy: (ip: string) => boolean, ur
   }
 }
 
-async function resolvePinned(parsed: ParsedUrl, deps: NetDeps, url: string): Promise<string> {
+async function resolvePinned(parsed: ParsedUrl, deps: NetDeps, url: string): Promise<string[]> {
   if (net.isIP(parsed.hostname) !== 0) {
     publicAddressCheck(parsed.hostname, deps.isAllowedAddress ?? isPublicAddress, url);
-    return parsed.hostname;
+    return [parsed.hostname];
   }
   let addresses: string[];
   try {
@@ -200,8 +200,9 @@ async function resolvePinned(parsed: ParsedUrl, deps: NetDeps, url: string): Pro
     throw new FetchError("FETCH_ADDRESS_REFUSED", `host ${parsed.host} resolved to no addresses`, url);
   }
   const policy = deps.isAllowedAddress ?? isPublicAddress;
-  for (const address of addresses) publicAddressCheck(address, policy, url);
-  return addresses[0]!;
+  const pinned = [...addresses];
+  for (const address of pinned) publicAddressCheck(address, policy, url);
+  return pinned;
 }
 
 function tlsFailure(error: unknown): boolean {
@@ -241,7 +242,7 @@ function requestHop(
   deps: NetDeps,
   setAbort: (abort: (() => void) | undefined) => void,
   isTimedOut: () => boolean,
-): Promise<HopResult> {
+): Promise<HopResult | null> {
   return new Promise((resolve, reject) => {
     const agent = new https.Agent({ keepAlive: false, maxCachedSessions: 0 });
     const secureOptions: https.RequestOptions = {
@@ -266,6 +267,7 @@ function requestHop(
     };
     let request: ReturnType<typeof https.request> | undefined;
     let settled = false;
+    let receivedResponse = false;
     const finish = (action: () => void): void => {
       if (settled) return;
       settled = true;
@@ -288,6 +290,7 @@ function requestHop(
           response.destroy();
           return;
         }
+        receivedResponse = true;
         const status = response.statusCode ?? 0;
         if ([301, 302, 303, 307, 308].includes(status)) {
           const location = response.headers.location;
@@ -357,8 +360,12 @@ function requestHop(
           finish(() => resolve({ text, contentType: mediaType }));
         });
       });
-      request.on("error", (error: Error) => {
-        if (!settled) fail(errorForSocket(error, parsed.url.href, isTimedOut()));
+      request.on("error", (error: NodeJS.ErrnoException) => {
+        if (!receivedResponse && (error.code === "ENETUNREACH" || error.code === "EHOSTUNREACH")) {
+          finish(() => resolve(null));
+          return;
+        }
+        fail(errorForSocket(error, parsed.url.href, isTimedOut()));
       });
       request.end();
     } catch {
@@ -405,10 +412,16 @@ export async function fetchJson(
           }
         }
         const pinned = await resolvePinned(parsed, deps, current);
-        if (timedOut) throw new FetchError("FETCH_TIMEOUT", undefined, current);
-        const hop = await requestHop(parsed, pinned, options, deps, (abort) => {
-          abortCurrent = abort;
-        }, () => timedOut);
+        // Only an unreachable address permits another attempt, under the same timer.
+        let hop: HopResult | null = null;
+        for (const address of pinned) {
+          if (timedOut) throw new FetchError("FETCH_TIMEOUT", undefined, current);
+          hop = await requestHop(parsed, address, options, deps, (abort) => {
+            abortCurrent = abort;
+          }, () => timedOut);
+          if (hop) break;
+        }
+        if (!hop) throw new FetchError("FETCH_FAILED", undefined, current);
         if (hop.redirect !== undefined) {
           let next: URL;
           try {

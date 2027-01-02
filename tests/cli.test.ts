@@ -47,6 +47,45 @@ describe("global options", () => {
     expect(h.registry.requests[0]!.url).toBe("http://localhost:8787/v1/agent/gary.yc.viz/card");
   });
 
+  it("finds the command after another command's option and its value", async () => {
+    const before = await h.cliJson("--name", "verify", "keygen");
+    expect(before.body).toMatchObject({ ok: true, command: "keygen", key_id: "verify.z.viz" });
+    await h.cli("keygen", "--name", "source.trial.viz");
+    const invite = await h.cliJson("--aud", "127.0.0.1:8787", "invite", "create", "source.trial.viz");
+    expect(invite.body).toMatchObject({ ok: true, command: "invite create", dry_run: true, aud: "127.0.0.1:8787" });
+  });
+
+  it("takes an option's value as a value, also when it looks like an option", async () => {
+    for (const args of [["--name", "--name", "keygen"], ["--name", "--key", "keygen"]]) {
+      const r = await h.cliJson(...args);
+      expect(r.body).toMatchObject({ ok: false, command: "keygen", error: { code: "E_USAGE", message: expect.stringContaining("--name must be a label") } });
+    }
+  });
+
+  it("doesn't take an option's value for --version or --help", async () => {
+    for (const word of ["--version", "--help"]) {
+      const r = await h.cli("--name", word, "keygen");
+      expect(r.code).toBe(2);
+      expect(r.out).toBe("");
+      expect(r.err).toContain("--name must be a label");
+    }
+  });
+
+  it("answers in JSON when --json is anywhere, also where an option takes it as its value", async () => {
+    for (const args of [["--name", "--json", "keygen"], ["keygen", "--name", "--json"]]) {
+      const r = await h.cli(...args);
+      expect([r.code, r.err]).toEqual([2, ""]);
+      expect(JSON.parse(r.out)).toMatchObject({ ok: false, command: "keygen", error: { code: "E_USAGE", message: expect.stringContaining("--name must be a label") } });
+    }
+  });
+
+  it("doesn't take an option's value for --help when there is no command", async () => {
+    for (const word of ["--help", "-h"]) {
+      const r = await h.cli("--name", word);
+      expect([word, r.code, r.out]).toEqual([word, 2, ""]);
+    }
+  });
+
   it("defaults to https://api.zipviz.ai", async () => {
     h.registry.addAgent("gary.yc.viz", "ab".repeat(32));
     await h.cli("verify", "gary.yc.viz");
@@ -63,11 +102,11 @@ describe("global options", () => {
     expect(help.out).not.toMatch(/mail ?guard|mailbox|relay/i);
   });
 
-  it("mints invite names under z.viz and never shows the reserved zip namespace in help", async () => {
+  it("leaves the assigned domain to the registry in help", async () => {
     expect(INVITE_NAMESPACE).toBe("z");
     expect(inv("sophie")).toBe("sophie.z.viz");
     const help = await h.cli("--help");
-    expect(help.out).toContain(`<chosen name>-NNNN.${INVITE_NAMESPACE}.viz`);
+    expect(help.out).not.toContain("-NNNN");
     expect(help.out).not.toContain("zip.viz");
   });
 });
@@ -117,6 +156,124 @@ describe("keygen", () => {
 });
 
 describe("redeem", () => {
+  it("redeem preserves a registered unnumbered key and claims with a separate key", async () => {
+    const original = (await h.cliJson("keygen", "--name", "leaf")).body.public_key;
+    h.registry.addAgent("leaf.z.viz", String(original));
+    const code = h.registry.mintCode("issuer.unit.viz");
+    const claim = () => h.cliJson("redeem", code, "--name", "leaf");
+    expect((await claim()).body).toMatchObject({ error: { code: "E_NO_KEY", message: expect.stringContaining("zipviz keygen)") } });
+    expect(h.registry.requests.some((r) => r.method === "POST")).toBe(false);
+    const spare = (await h.cliJson("keygen")).body.public_key;
+    expect((await claim()).code).toBe(0);
+    expect(localPub("leaf.z.viz") === original).toBe(true);
+    expect(localPub("leaf-1000.z.viz") === spare).toBe(true);
+    expect((await h.cliJson("verify", "leaf.z.viz")).body.signature_verified).toBe(true);
+  });
+
+  it("does not send an invite if the unnumbered key lookup is inconclusive", async () => {
+    await h.cli("keygen", "--name", "leaf");
+    h.registry.extraRoute = (method) => method === "GET" ? new Response("missing route", { status: 404 }) : undefined;
+    const code = h.registry.mintCode("issuer.unit.viz");
+    expect((await h.cliJson("redeem", code, "--name", "leaf")).code).toBe(1);
+    expect(h.registry.requests.some((r) => r.method === "POST")).toBe(false);
+    expect(existsSync(keyPath("leaf.z.viz"))).toBe(true);
+  });
+
+  it.each(["leaf", "leaf-1234"])("reports a taken name %s without assuming the shared namespace", async (name) => {
+    await h.cli("keygen");
+    h.registry.fetch = async () => Response.json(
+      { code: "E_DUPLICATE", error: "agent already registered" }, { status: 409 },
+    );
+    const result = await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", name);
+    expect(result.body).toMatchObject({
+      ok: false, error: { code: "E_DUPLICATE", http_status: 409, message: `${name} is already registered` },
+    });
+  });
+
+  it.each(["leaf", "a".repeat(20), "leaf-1234"])("accepts the chosen name %s in the issuer namespace", async (name) => {
+    const domain = `${name}.trial.viz`;
+    const owner = installOwnerKey(inv("leaf-1234"));
+    const args = name === "leaf-1234" ? [] : ["--name", name];
+    const { public_key } = (await h.cliJson("keygen", ...args)).body;
+    const fetch = h.registry.fetch;
+    h.registry.fetch = async (input, init) => {
+      if (!String(input).endsWith("/redeem")) return fetch(input, init);
+      const request = JSON.parse(String(init?.body));
+      h.registry.addAgent(domain, request.public_key);
+      return Response.json({ name: request.name, namespace: "trial", domain, public_key: request.public_key }, { status: 201 });
+    };
+    const result = await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", name);
+    expect(result.code).toBe(0);
+    expect(localPub(inv("leaf-1234"))).toBe(owner);
+    expect(result.body.public_key).not.toBe(owner);
+    expect(result.body).toMatchObject({ name, namespace: "trial", domain, public_key });
+    expect((await h.cliJson("verify", domain)).body.signature_verified).toBe(true);
+  });
+
+  it("requires a default key for a numbered name before sending an invite", async () => {
+    installOwnerKey(inv("leaf-1234"));
+    const result = await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", "leaf-1234");
+    expect(result.body).toMatchObject({ error: {
+      code: "E_NO_KEY", message: "no local key for leaf-1234 (run: zipviz keygen)",
+    } });
+    expect(h.registry.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["a".repeat(16), "a".repeat(16) + "-1000", "z"],
+    ["leaf-1234", "leaf-1234-1000", "z"],
+    ["leaf", "leaf", "a".repeat(21)],
+  ])("rejects an invalid assignment for %s, %s in %s", async (chosen, name, namespace) => {
+    const domain = `${name}.${namespace}.viz`;
+    const { public_key } = (await h.cliJson("keygen")).body;
+    h.registry.fetch = async () => Response.json({ domain, name, namespace, public_key }, { status: 201 });
+    const result = await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", chosen);
+    expect(result.body).toMatchObject({ error: { code: "E_UNEXPECTED_RESPONSE" } });
+    expect(localPub("default")).toBe(public_key);
+    expect(existsSync(keyPath(domain))).toBe(false);
+  });
+
+  it("accepts a 20-character assigned label with no optional fields", async () => {
+    const chosen = "a".repeat(15);
+    const domain = assigned(chosen);
+    const { public_key } = (await h.cliJson("keygen")).body;
+    h.registry.fetch = async () => Response.json({ domain, public_key }, { status: 201 });
+    const result = await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", chosen);
+    expect(result.body).toMatchObject({ ok: true, domain, name: chosen + "-1000", namespace: "z", public_key });
+  });
+
+  it("gives recovery instructions for a used invite with an unexpected key", async () => {
+    const { public_key } = (await h.cliJson("keygen")).body;
+    const code = h.registry.mintCode("source.trial.viz");
+    const api = "http://localhost:8787";
+    const fetch = h.registry.fetch;
+    h.registry.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      return Response.json({ ...await response.json(), public_key: "ee".repeat(32) }, { status: 201 });
+    };
+    const result = await h.cliJson("redeem", code, "--name", "leaf", "--api", api);
+    expect(h.registry.codes.get(code)?.used).toBe(true);
+    expect(result.body).toMatchObject({ error: { code: "E_UNEXPECTED_RESPONSE", http_status: 201 } });
+    const message = String((result.body.error as { message: string }).message);
+    for (const text of ["may have used", "Do not delete", "default", String(public_key), `zipviz verify <domain> --api ${api}`]) {
+      expect(message).toContain(text);
+    }
+    expect(message).not.toContain(code);
+  });
+
+  it.each([
+    ["leaf.other.viz", "leaf", "trial"], ["leaf.trial.extra.viz", "leaf", "trial.extra"],
+    ["other.trial.viz", "other", "trial"], ["leaf.z.viz", "leaf", "z"],
+    ["leaf.trial.viz", "other", "trial"], ["leaf.trial.viz", "leaf", undefined],
+    ["leaf-1000.z.viz", "leaf-1000", "trial"], ["leaf-1000.z.viz", "other", "z"],
+  ])("requires a consistent domain %s, name %s and namespace %s", async (domain, name, namespace) => {
+    const { public_key } = (await h.cliJson("keygen")).body;
+    h.registry.fetch = async () => Response.json({ name, namespace, domain, public_key }, { status: 201 });
+    const result = await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", "leaf");
+    expect(result.body).toMatchObject({ error: { code: "E_UNEXPECTED_RESPONSE" } });
+    expect(localPub("default")).toBe(public_key);
+  });
+
   it("redeems with the local public key and reports the assigned domain", async () => {
     await h.cli("keygen", "--name", "sophie");
     const code = h.registry.mintCode("stu.smc.viz");
@@ -165,6 +322,7 @@ describe("redeem", () => {
     const reserved = await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"), "--name", "admin");
     expect(reserved.body).toMatchObject({ ok: false, error: { code: "E_NAME_RESERVED", http_status: 409 } });
     // E_DUPLICATE stays mapped for a registry that predates assigned digits.
+    await h.cli("keygen"); // The bare name below is registered, so redemption needs a separate key.
     h.registry.predatesAssignedDigits = true;
     h.registry.addAgent(inv("sophie"), "cd".repeat(32));
     const dup = await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"), "--name", "sophie");
@@ -188,18 +346,10 @@ describe("redeem", () => {
     expect((await h.cliJson("redeem", "not-a-code", "--name", "sophie")).body).toMatchObject({ error: { code: "E_INVITE_FORMAT" } });
     expect((await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"), "--name", "Bad_Name")).code).toBe(2);
     expect((await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"))).code).toBe(2);
-    // The chosen part caps at 15 chars and may not already end in -NNNN.
-    expect((await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"), "--name", "a".repeat(16))).code).toBe(2);
-    expect((await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"), "--name", "a".repeat(15))).code).not.toBe(2);
-    for (const lookalike of ["sophie-4821", "x-0000"]) {
-      const r = await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"), "--name", lookalike);
-      expect(r.code).toBe(2);
-      expect(r.body).toMatchObject({ ok: false, error: { code: "E_USAGE" } });
+    for (const name of ["a".repeat(21), "leaf-"]) {
+      expect((await h.cliJson("redeem", h.registry.mintCode("source.trial.viz"), "--name", name)).code).toBe(2);
     }
-    // A longer digit run is not the assigned form, so it is still allowed.
-    await h.cli("keygen");
-    expect((await h.cliJson("redeem", h.registry.mintCode("a.smc.viz"), "--name", "sophie-48219")).code).not.toBe(2);
-    expect(h.registry.requests.map((q) => JSON.parse(q.body!).name)).toEqual(["a".repeat(15), "sophie-48219"]);
+    expect(h.registry.requests).toHaveLength(0);
   });
 
   it("fails clearly without a local key", async () => {
@@ -254,6 +404,76 @@ describe("redeem", () => {
 });
 
 describe("verify", () => {
+  it.each([null, "https://unit.agents.zipviz.ai"])("shows a relay separately, with direct field %s", async (url) => {
+    const name = "unit.z.viz";
+    const address = "https://unit.agents.zipviz.ai";
+    h.registry.extraRoute = () => Response.json({
+      name, public_key: "ab".repeat(32), url, protocols: ["zipviz-relay-v1"], relay: { inbox_url: address },
+    });
+    const result = await h.cliJson("verify", name);
+    expect(result.body).toMatchObject({ ok: true, url: null, relay_inbox_url: address });
+    const human = await h.cli("verify", name);
+    expect(human.out).toContain(`relay       ${address}`);
+    expect(human.out).not.toContain("endpoint");
+    expect(h.registry.requests.every(r => r.method === "GET")).toBe(true);
+  });
+
+  it.each(["other.trial.viz", undefined])("refuses a card for %s before a proof or owner request", async (name) => {
+    const domain = "leaf.trial.viz";
+    const public_key = installOwnerKey(domain);
+    h.registry.extraRoute = (method) => method === "GET" ? Response.json({ name, public_key }) : undefined;
+    for (const args of [["verify", domain], ["invite", "create", domain, "--execute"]]) {
+      expect.soft((await h.cliJson(...args)).body).toMatchObject({ error: { code: "E_UNEXPECTED_RESPONSE" } });
+    }
+    expect.soft(h.registry.requests.every((req) => req.method === "GET")).toBe(true);
+    const who = await h.cliJson("whoami");
+    expect(who.code).toBe(3);
+    expect(who.body).toMatchObject({
+      identities: [{ domain, registered: null, key_matches: null }],
+      skipped: [{ key_id: domain, code: "E_UNEXPECTED_RESPONSE" }],
+    });
+  });
+
+  it("rejects a missing card key before sending an owner request", async () => {
+    const name = "leaf.trial.viz";
+    installOwnerKey(name);
+    h.registry.extraRoute = () => Response.json({ name });
+    const result = await h.cliJson("invite", "create", name, "--execute");
+    expect(result.body).toMatchObject({ error: { code: "E_UNEXPECTED_RESPONSE" } });
+    expect(h.registry.requests.map((req) => req.method)).toEqual(["GET"]);
+  });
+
+  it.each([
+    ["text/html", "<html>Route not found</html>"],
+    ["application/json", JSON.stringify({ error: "Route not found" })],
+  ])("reports a gateway 404 with a %s body as a registry error", async (type, body) => {
+    h.registry.extraRoute = () => new Response(body, { status: 404, headers: { "content-type": type } });
+    const result = await h.cliJson("verify", inv("test"));
+    expect(result.code).toBe(1);
+    expect(result.body).toMatchObject({ ok: false, error: { code: "E_REGISTRY", http_status: 404 } });
+    expect(h.registry.requests).toHaveLength(1);
+  });
+
+  it("reports a network error if the card response stops after HTTP 200 headers", async () => {
+    h.registry.extraRoute = () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("connection closed")); },
+    }));
+    const result = await h.cliJson("verify", inv("test"));
+    expect(result.code).toBe(1);
+    expect(result.body).toMatchObject({ ok: false, error: { code: "E_NETWORK" } });
+    const human = await h.cli("verify", inv("test"));
+    expect(human.err).not.toContain("HTTP 200");
+  });
+
+  it("retains the HTTP error when the registry error body is interrupted", async () => {
+    h.registry.extraRoute = () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("connection closed")); },
+    }), { status: 503 });
+    const result = await h.cliJson("verify", inv("test"));
+    expect(result.code).toBe(1);
+    expect(result.body).toMatchObject({ ok: false, error: { code: "E_REGISTRY", http_status: 503 } });
+  });
+
   it("resolves a registered name read-only", async () => {
     h.registry.addAgent("gary.yc.viz", "ab".repeat(32), {
       url: "https://gary.example",
@@ -284,6 +504,32 @@ describe("verify", () => {
     const v = h.registry.requests.at(-1)!;
     expect(v.url).toBe("https://api.zipviz.ai/v1/verify");
     expect(Object.keys(JSON.parse(v.body!)).sort()).toEqual(["from", "message", "signature", "timestamp"]);
+  });
+
+  it.each([
+    [429, { error: "slow down", code: "E_RATE_LIMITED" }, "E_RATE_LIMITED"],
+    [500, "not an answer", "E_REGISTRY"],
+    [400, { verified: false, error: "timestamp outside the freshness window", code: "E_STALE" }, "E_STALE"],
+    [200, {}, "E_UNEXPECTED_RESPONSE"],
+    [200, { verified: true, identity: "other.z.viz" }, "E_UNEXPECTED_RESPONSE"],
+    [200, { verified: true }, "E_UNEXPECTED_RESPONSE"],
+    [200, { verified: true, identity: assigned("leaf"), code: "E_SIG_MISMATCH" }, "E_UNEXPECTED_RESPONSE"],
+    [200, { verified: true, identity: assigned("leaf"), error: "signature mismatch" }, "E_UNEXPECTED_RESPONSE"],
+    [200, { verified: true, identity: assigned("leaf"), message: "signature mismatch" }, "E_UNEXPECTED_RESPONSE"],
+    [200, { error: "slow down", code: "E_RATE_LIMITED" }, "E_RATE_LIMITED"],
+    [200, { verified: false, error: "expired", code: "E_STALE" }, "E_STALE"],
+    [200, { verified: false, error: "signature mismatch", code: "E_SIG_MISMATCH" }, "E_SIG_MISMATCH"],
+    [200, { error: "signature mismatch", code: "E_SIG_MISMATCH" }, "E_SIG_MISMATCH"],
+    [200, { verified: false, error: "rejected", code: "" }, "E_SIG_MISMATCH"],
+  ])("reports HTTP %i from /v1/verify with body %j as %s", async (status, body, code) => {
+    await h.cli("keygen", "--name", "leaf");
+    await h.cli("redeem", h.registry.mintCode("source.trial.viz"), "--name", "leaf");
+    h.registry.extraRoute = (_method, url) => url.pathname === "/v1/verify"
+      ? new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+      : undefined;
+    const r = await h.cliJson("verify", assigned("leaf"));
+    expect(r.code).toBe(1);
+    expect(r.body).toMatchObject({ ok: false, error: { code } });
   });
 
   it("exits 1 with E_NOT_REGISTERED for an unknown name, and 2 for an invalid one", async () => {
@@ -317,6 +563,41 @@ describe("whoami", () => {
     expect(ids[1]).toMatchObject({ domain: assigned("sophie"), registered: true, key_matches: true });
     expect(ids[2]).toMatchObject({ domain: inv("zed"), registered: false, key_matches: null });
     expect(r.body.skipped).toEqual([]);
+  });
+
+  it.each([undefined, null, "incomplete"])("reports an unknown match for a card with public_key %s", async (public_key) => {
+    const name = inv("test");
+    await h.cli("keygen", "--name", "test");
+    await h.cli("keygen", "--name", "other");
+    h.registry.extraRoute = (_, url) => url.pathname === `/v1/agent/${name}/card`
+      ? Response.json({ name, public_key }) : undefined;
+
+    const result = await h.cliJson("whoami");
+    expect(result.code).toBe(3);
+    expect(result.body).toMatchObject({
+      ok: true,
+      skipped: [{ key_id: name, code: "E_UNEXPECTED_RESPONSE" }],
+      identities: [
+        { key_id: inv("other"), registered: false, key_matches: null },
+        { key_id: name, public_key: expect.any(String), registered: null, key_matches: null, error: { code: "E_UNEXPECTED_RESPONSE" } },
+      ],
+    });
+    const human = await h.cli("whoami");
+    expect(human.code).toBe(3);
+    expect(human.out).toContain("unknown:");
+    expect(human.out).not.toContain("KEY MISMATCH");
+  });
+
+  it("still reports a mismatch when the card has a different valid key", async () => {
+    const name = inv("test");
+    await h.cli("keygen", "--name", "test");
+    await h.cli("keygen");
+    h.registry.addAgent(name, localPub("default"));
+    const result = await h.cliJson("whoami");
+    expect(result.code).toBe(0);
+    expect(result.body.skipped).toEqual([]);
+    expect(result.body.identities).toContainEqual(expect.objectContaining({ key_id: name, registered: true, key_matches: false }));
+    expect((await h.cli("whoami")).out).toContain("KEY MISMATCH");
   });
 
   it("errors with E_NO_KEY when there are no local keys", async () => {
@@ -441,6 +722,27 @@ describe("key storage hardening", () => {
 });
 
 describe("invite create|revoke", () => {
+  it.each([
+    { status: "used" },
+    {},
+    { status: "revoked", code: "E_INVITE_USED" },
+    { status: "revoked", error: "invite already used" },
+    { status: "revoked", message: "invite already used" },
+  ])("rejects a revoke reply with %j", async (reply) => {
+    const issuer = "unit.smc.viz";
+    const invite_id = "11b8aeb5-3233-493f-8a78-7d00be5373fe";
+    installOwnerKey(issuer);
+    h.registry.extraRoute = (_, url) => url.pathname === "/v1/agent-invites/revoke"
+      ? Response.json({ invite_id, ...reply }) : undefined;
+    const args = ["invite", "revoke", issuer, "--invite-id", invite_id, "--execute"];
+    const result = await h.cliJson(...args);
+    expect(result.code).toBe(1);
+    expect(result.body).toMatchObject({ ok: false, error: { code: "E_UNEXPECTED_RESPONSE" } });
+    const human = await h.cli(...args);
+    expect(human.code).toBe(1);
+    expect(human.out).not.toContain("revoked");
+  });
+
   it("--execute refuses registry origins other than the default or localhost", async () => {
     installOwnerKey("stu.smc.viz");
     for (const api of ["https://evil.example", "https://api.zipviz.ai.evil.example", "https://staging.zipviz.ai"]) {

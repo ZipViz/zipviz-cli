@@ -1,5 +1,6 @@
 import { flagValue } from "../args.js";
 import { npubEncode } from "../buzz/index.js";
+import { liftX } from "../buzz/npub.js";
 import { readJsonObject, type CheckDeps } from "../check.js";
 import type { Context } from "../commands.js";
 import { CliError, usageError } from "../errors.js";
@@ -38,6 +39,7 @@ async function linkSign({ keys, parsed }: Context): Promise<Result> {
   if (!PUBKEY_HEX_RE.test(nostrPubkey)) {
     throw usageError("--nostr-pubkey must be 64 hexadecimal characters (the x-only key, not an npub)");
   }
+  if (!liftX(nostrPubkey)) throw usageError("--nostr-pubkey is not a valid key: no Buzz agent could sign with it");
   const issuedAt = parseIssuedAt(flagValue(parsed, "issued-at"));
 
   const keyId = (await keys.exists(domain)) ? domain : DEFAULT_KEY_ID;
@@ -84,6 +86,9 @@ async function linkSign({ keys, parsed }: Context): Promise<Result> {
 
 async function linkVerify({ parsed }: Context, deps: CheckDeps): Promise<Result> {
   if (parsed.positional.length !== 2) throw usageError(`usage: ${VERIFY_USAGE}`);
+  for (const option of ["nostr-pubkey", "issued-at"]) {
+    if (parsed.flags.has(option)) throw usageError(`--${option} is only for link sign; link verify reads it from the document`);
+  }
   const verification = verifyIdentityLink(await readJsonObject(parsed.positional[1]!, deps));
   const { link, ed25519, nostr } = verification;
 

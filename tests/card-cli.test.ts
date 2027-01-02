@@ -544,6 +544,33 @@ describe("check --card remote verification", () => {
     }]);
   });
 
+  it("uses the keys it knows from a set that also has an RSA key, offline and fetched", async () => {
+    const keys = keyPair();
+    const rsa = { ...generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" }), kid: "rsa-key" };
+    const signed = signCard(card(), keys.privateJwk, { kid: "cli-key" });
+    const set = { keys: [rsa, keys.publicJwk] };
+    const offline = await cli(["card", "verify", writeJson("mixed-card.json", signed), "--jwks", writeJson("mixed.json", set)]);
+    expect(offline.code, offline.err).toBe(0);
+    remoteCard = signed;
+    servedJwks = set;
+    expect((await cli(["check", "--card", "card.test"], { net: netDeps() })).code).toBe(0);
+  });
+
+  it("labels an explicit same-host key URL as such, also after a fallback look-up of the same URL", async () => {
+    const keys = keyPair();
+    const url = "https://card.test/.well-known/jwks.json";
+    const first = signCard(card(), keys.privateJwk, { kid: "cli-key" });
+    remoteCard = signCard(first, keys.privateJwk, { kid: "cli-key", jku: url, append: true });
+    servedJwks = { keys: [keys.publicJwk] };
+    requests.length = 0;
+    const r = await cli(["check", "--card", "card.test", "--json"], { net: netDeps() });
+    expect(JSON.parse(r.out).signatures).toMatchObject([
+      { valid: true, key_source: `${url} (same-host ZipViz fallback, not an A2A convention)` },
+      { valid: true, key_source: `${url} (same host as the card)` },
+    ]);
+    expect(requests.filter((request) => request.url === "/.well-known/jwks.json")).toHaveLength(1);
+  });
+
   it("verifies a rotated card through same-host fallback JWKS unless --require-all is used", async () => {
     const oldKey = keyPair();
     const newKey = keyPair();

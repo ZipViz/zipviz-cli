@@ -47,35 +47,56 @@ const NO_NAMES = "no names adopted on this computer (run: zipviz join --name <na
 
 export async function whoami(api: Api, keys: KeyStore, parsed: Parsed, deps: SignupDeps): Promise<Result> {
   if (parsed.positional.length !== 0) throw new CliError("E_USAGE", "usage: zipviz whoami", 2);
+  const testMode = keyFileTestMode(deps.env);
+  if (parsed.flags.has("name") && !testMode) throw new CliError("E_USAGE", "whoami --name is for key files only", 2);
+  const { recovery } = await keys.list(testMode);
+  try {
+    return await listNames(api, keys, parsed, deps, recovery);
+  } catch (e) {
+    if (!recovery || !(e instanceof CliError)) throw e;
+    throw new CliError(e.code, `${e.message} ${recovery}`, e.exitCode, e.httpStatus);
+  }
+}
+
+async function listNames(api: Api, keys: KeyStore, parsed: Parsed, deps: SignupDeps, recovery?: string): Promise<Result> {
   const names = await localNames(deps);
   const identities: Record<string, unknown>[] = [];
   const lines = [`registry ${api.origin}`];
+  const skipped: unknown[] = [];
+  let finished: unknown;
   for (const n of names) {
     // The signer is the source of truth for a signer-held name's key.
     const publicKey = n.route === "signer" ? await signerPublicKey(n.domain, deps) : n.publicKey;
     const card = await api.card(n.domain);
-    const matches = card && publicKey ? String(card.public_key ?? "").toLowerCase() === publicKey : null;
+    const registeredKey = card && commands.cardKey(card, n.domain);
+    if (registeredKey instanceof CliError) {
+      const error = { code: registeredKey.code, message: registeredKey.message };
+      skipped.push({ key_id: n.domain, ...error });
+      identities.push({ domain: n.domain, route: n.route, public_key: publicKey, registered: null, key_matches: null, error });
+      lines.push(`${n.domain}  ${publicKey ?? "-"}  (${n.route}, unknown: ${error.message})`);
+      continue;
+    }
+    const matches = registeredKey && publicKey ? registeredKey.toLowerCase() === publicKey : null;
     identities.push({ domain: n.domain, route: n.route, public_key: publicKey, registered: card !== null, key_matches: matches });
     const status = publicKey === null ? "signer not reachable" : card === null ? "not registered"
       : matches ? "registered, key matches" : "registered, KEY MISMATCH";
     lines.push(`${n.domain}  ${publicKey ?? "-"}  (${n.route}, ${status})`);
   }
-  let exitCode = 0;
-  let skipped: unknown[] = [];
   if (keyFileTestMode(deps.env)) {
     try {
       const files = await commands.whoami({ api, keys, parsed });
       const fileIds = (files.data.identities as Record<string, unknown>[]).map((i) => ({ ...i, route: "key-file" }));
       identities.push(...fileIds);
       lines.push(...files.lines.slice(1).map((l) => `${l}  [key file, test only]`));
-      skipped = files.data.skipped as unknown[];
-      exitCode = files.exitCode ?? 0;
+      skipped.push(...files.data.skipped as unknown[]);
+      finished = files.data.finished;
     } catch (e) {
       if (!(e instanceof CliError && e.code === "E_NO_KEY")) throw e;
     }
   }
-  if (identities.length === 0) throw new CliError("E_NO_KEY", NO_NAMES);
-  return { data: { api: api.origin, identities, skipped }, lines, exitCode };
+  if (!recovery && identities.length === 0) throw new CliError("E_NO_KEY", NO_NAMES);
+  const exitCode = recovery || skipped.length ? commands.WHOAMI_PARTIAL_EXIT : 0;
+  return { data: { api: api.origin, identities, skipped, ...(finished ? { finished } : {}) }, lines, exitCode, notice: recovery };
 }
 
 export async function verify(api: Api, keys: KeyStore, parsed: Parsed, deps: SignupDeps): Promise<Result> {

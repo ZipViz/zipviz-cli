@@ -54,6 +54,8 @@ export class FakeRegistry {
   assignDigits = (): string => String(this.nextDigits++).padStart(4, "0");
   /** Older registry: mints the bare <name>.<ns>.viz and answers a clash with E_DUPLICATE. */
   predatesAssignedDigits = false;
+  /** Extra answers; undefined falls through to the ordinary ones. */
+  extraRoute: ((method: string, url: URL, body: string | null) => Response | undefined) | null = null;
   requests: RecordedRequest[] = [];
 
   addAgent(domain: string, publicKeyHex: string, extra: Partial<RegistryAgent> = {}) {
@@ -78,6 +80,8 @@ export class FakeRegistry {
     new Headers(init?.headers).forEach((v, k) => (headers[k] = v));
     const body = typeof init?.body === "string" ? init.body : null;
     this.requests.push({ method, url: url.toString(), headers, body });
+    const extra = this.extraRoute?.(method, url, body);
+    if (extra) return extra;
     const p = url.pathname;
 
     const card = p.match(/^\/v1\/agent\/([^/]+)\/card$/);

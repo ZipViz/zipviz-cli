@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import type { Api, ProbeResponse } from "./api.js";
 import { usageError, CliError } from "./errors.js";
-import type { LocalKey } from "./keys.js";
+import { encryptedFilesNote, NO_KEY_ADVICE, type LocalKey } from "./keys.js";
 import type { Result } from "./output.js";
 import type { Context } from "./commands.js";
 
@@ -69,7 +69,7 @@ export async function keyStoreCheck(keys: Context["keys"]): Promise<DoctorCheck>
   const missing = (where: string): DoctorCheck => ({
     status: "failed",
     code: "DOCTOR_KEY_STORE_MISSING",
-    message: `${where} does not exist; no local identity yet (run: zipviz keygen --name <label>)`,
+    message: `${where} does not exist; no local identity yet (${NO_KEY_ADVICE})`,
     ...base,
     keys: [],
   });
@@ -85,17 +85,33 @@ export async function keyStoreCheck(keys: Context["keys"]): Promise<DoctorCheck>
   // KeyStore.list() applies the same directory checks as whoami/load: real directory
   // (no symlink), owned by this user, ~/.zipviz not group/world-writable, keys/ 0700.
   let ids: string[];
+  let relayKeys: number;
+  let recovery: string | undefined;
+  let warning: string | undefined;
+  let encryptedFiles: string[];
   try {
-    ids = await keys.list();
+    ({ ids, relayKeys, recovery, warning, encryptedFiles } = await keys.list());
   } catch (e) {
     if (!(e instanceof CliError)) throw e;
     return { status: "failed", code: e.code, message: e.message, ...base, keys: [] };
   }
-  if (ids.length === 0) {
+  let encryptedNote = "";
+  if (encryptedFiles.length > 0) {
+    encryptedNote = ` ${encryptedFilesNote(encryptedFiles)}`;
+    Object.assign(base, { encrypted_key_files: encryptedFiles });
+    for (const name of encryptedFiles) {
+      const unsafe = await keys.inspect(name, path.join(keys.dir, name));
+      if (unsafe) warning = [warning, `${unsafe.message}.`].filter(Boolean).join(" ");
+    }
+    if (!recovery && !warning && ids.length === 0) {
+      return { status: "failed", code: "DOCTOR_KEY_ENCRYPTED", message: encryptedNote.trim(), ...base, keys: [] };
+    }
+  }
+  if (!recovery && !warning && ids.length === 0) {
     return {
       status: "failed",
       code: "DOCTOR_NO_KEYS",
-      message: `no key files in ${keys.dir} (run: zipviz keygen --name <label>)`,
+      message: `no ${relayKeys ? "signing " : ""}key files in ${keys.dir} (${NO_KEY_ADVICE})`,
       ...base,
       keys: [],
     };
@@ -116,20 +132,27 @@ export async function keyStoreCheck(keys: Context["keys"]): Promise<DoctorCheck>
     }
     entries.push({ key_id: id, path: key.path, public_key: key.publicKey, error: null });
   }
+  if (recovery) {
+    return { status: "failed", code: "E_KEY_RECOVERY", message: recovery + encryptedNote, ...base, keys: entries };
+  }
   if (firstError) {
     const bad = entries.filter((k) => k.error !== null).length;
     return {
       status: "failed",
       code: firstError.code,
-      message: `${bad} of ${entries.length} key file(s) failed safety checks`,
+      message: `${bad} of ${entries.length} key file(s) failed safety checks`
+        + (entries.some((k) => (k.error as { code: string } | null)?.code === "E_KEY_INVALID")
+          ? ". A damaged key file can be replaced from your backup: zipviz backup prints the steps" : "")
+        + (warning ? ` ${warning}` : "") + encryptedNote,
       ...base,
       keys: entries,
     };
   }
+  if (warning) return { status: "failed", code: "E_KEY_UNSAFE", message: warning + encryptedNote, ...base, keys: entries };
   return {
     status: "ok",
     code: null,
-    message: `${entries.length} key file(s) in ${keys.dir}; directories and files pass ownership, symlink and permission checks`,
+    message: `${entries.length} key file(s) in ${keys.dir}; directories and files pass ownership, symlink and permission checks${encryptedNote && `.${encryptedNote}`}`,
     ...base,
     keys: entries,
   };

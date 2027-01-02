@@ -105,6 +105,19 @@ describe("zipviz link sign", () => {
     expect(await cli.run(["link", "list"])).toBe(2);
   });
 
+  it("refuses to sign for a key that is not on the curve, which no Buzz agent could complete", async () => {
+    const cli = setup();
+    const r = await cli.run(["link", "sign", DOMAIN, "--nostr-pubkey", "f".repeat(64)]);
+    expect(r).toBe(2);
+    expect(cli.stderr.join("")).toContain("not a valid key");
+  });
+
+  it.each([["--nostr-pubkey", "a".repeat(64)], ["--issued-at", "1"]])("link verify refuses %s instead of ignoring it", async (option, value) => {
+    const cli = setup();
+    expect(await cli.run(["link", "verify", "link.json", option, value])).toBe(2);
+    expect(cli.stderr.join("")).toContain("only for link sign");
+  });
+
   it("fails cleanly when there is no local key", async () => {
     const cli = setup();
     expect(await cli.run(["link", "sign", DOMAIN, "--nostr-pubkey", keys.nostrPubkey, "--json"])).toBe(1);
